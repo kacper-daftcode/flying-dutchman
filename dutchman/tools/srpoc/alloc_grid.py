@@ -49,6 +49,13 @@ GRID = [
     ("b113_d222", (1, 1, 3), (2, 2, 2)),   # 1.67 base track (3.67)
     ("b113_d223", (1, 1, 3), (2, 2, 3)),   # 1.67 base, w2-heavy Δ (4.0)
     ("b213_d222", (2, 1, 3), (2, 2, 2)),   # FloE gate/up/down base (4.0)
+    # (2,2,1) = the EXISTING pack W2K=1 rung (w13_k is hardcoded 2 in
+    # the serving loader; only w2_k follows VLLM_MOE_W2_EXL3_W2K) —
+    # same 1.67 avg as (1,1,3) but servable with NO loader surgery,
+    # and it starves w2 instead of the grid-measured most-sensitive
+    # w3. Added 08-01 after the loader check ([P] round 2).
+    ("b221_d222", (2, 2, 1), (2, 2, 2)),   # 1.67 alt track (3.67)
+    ("b221_d223", (2, 2, 1), (2, 2, 3)),   # 1.67 alt, w2-heavy Δ (4.0)
 ]
 ANCHOR_KS = (2, 4)          # direct-K anchors emitted per tensor
 TENSORS = ("w1", "w3", "w2")
