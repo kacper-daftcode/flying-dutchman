@@ -195,7 +195,8 @@ def main():
                     Q.pack_trellis(enc_d, qa2).cpu()
                 out_tensors[f"e{E}.{wn}.dk2.suh"] = \
                     (sd.su_f.flatten() / s_delta).half().cpu()
-                out_tensors[f"e{E}.{wn}.dk2.svh"] = svh
+                # own storage: safetensors rejects shared tensors across keys
+                out_tensors[f"e{E}.{wn}.dk2.svh"] = svh.clone()
             del bq, cq, enc_b, enc_d, sd, Hd
         # block metrics
         y0 = swiglu_block(xs, Wt["w1"], Wt["w3"], Wt["w2"])
@@ -221,6 +222,14 @@ def main():
         print(f"[cold {i+1}/{len(cold_sample)}] E{E} f={freqs[E]:.5f} "
               f"indep={met['indep_comb']:.4f} ibase={met['indep_base']:.4f}",
               flush=True)
+
+    # metrics first (a pack-save failure must not cost the measurements)
+    with open(os.path.join(out_dir, f"d3_heat_L{L:02d}_metrics.json"),
+              "w") as f:
+        json.dump(dict(layer=L, lam=args.lam, hot=hot,
+                       hot_mass=round(hot_mass, 5),
+                       cold_sample=cold_sample, per_expert=per_expert), f,
+                  indent=1)
 
     # emit pack + manifest
     out_st = os.path.join(out_dir, f"exl3-heat-l{L:02d}.safetensors")
