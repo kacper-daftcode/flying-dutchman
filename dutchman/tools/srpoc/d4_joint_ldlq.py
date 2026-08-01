@@ -50,7 +50,7 @@ X_EVAL_ROWS = 4096
 
 
 def joint_ldlq(Q, sd: SharedDomain, Kb: int, Kd: int, s_delta: float,
-               lam: float = 0.0):
+               lam: float = 0.0, collect: bool = False):
     """One LDLQ sweep, two-stage per 16-row block, SPLIT error feedback.
 
     Two parallel error cascades over the same sweep:
@@ -77,6 +77,11 @@ def joint_ldlq(Q, sd: SharedDomain, Kb: int, Kd: int, s_delta: float,
     prod_c = torch.zeros((size_k, size_n), dtype=torch.float, device=device)
     base_q = torch.zeros_like(W)
     combo_q = torch.zeros_like(W)
+    enc_b = enc_d = None
+    if collect:
+        enc_b = torch.zeros((size_k // 16, tiles_n, 256), dtype=torch.short,
+                            device=device)
+        enc_d = torch.zeros_like(enc_b)
 
     for j in range(size_k, 0, -buf_size_k):
         i = j - buf_size_k
@@ -101,15 +106,20 @@ def joint_ldlq(Q, sd: SharedDomain, Kb: int, Kd: int, s_delta: float,
                             .reshape(tiles_n, 256)[:, perm].contiguous()
             tiles_c = rows_c.reshape(16, tiles_n, 16).permute(1, 0, 2) \
                             .reshape(tiles_n, 256)[:, perm].contiguous()
-            qb, _ = Q.quantize_tiles(tiles_b, qa_b)
-            qd, _ = Q.quantize_tiles((tiles_c - qb) * s_delta, qa_d)
+            qb, ib = Q.quantize_tiles(tiles_b, qa_b)
+            qd, idd = Q.quantize_tiles((tiles_c - qb) * s_delta, qa_d)
             qc = qb + qd / s_delta
+            if collect:
+                enc_b[(i + bi) // 16] = ib
+                enc_d[(i + bi) // 16] = idd
             for dst, src in ((base_q, qb), (combo_q, qc)):
                 t = src[:, perm_i].reshape(tiles_n, 16, 16) \
                     .permute(1, 0, 2).reshape(16, size_n)
                 dst[i + bi:i + bj] = t
         prod_b.addmm_(b_L.T, b_weight - b_base, alpha=1.0, beta=1.0)
         prod_c.addmm_(b_L.T, b_weight - b_combo, alpha=1.0, beta=1.0)
+    if collect:
+        return base_q, combo_q, enc_b, enc_d
     return base_q, combo_q
 
 
