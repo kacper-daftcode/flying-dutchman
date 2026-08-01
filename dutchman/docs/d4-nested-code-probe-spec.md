@@ -6,9 +6,17 @@ Cel: rozstrzygnąć, czy kod osadzony na bitshift trellisie odzyskuje karę
 (baza rezydentna / Δ promowane), (c) budżet dekodu klasy quintal (+6–11%).
 
 Kontekst i liczby: canvas `flying-dutchman-exl3-qtip-research`,
-`internal/M_EXL3_SR_POC_2026-07-30.md`. Wejściem do decyzji jest też wynik
-D1 krok-0 (`d1_residual_stats.py`) — jeśli sam kształt kodebooka odzyska
-większość kary, D4 traci priorytet.
+`internal/M_EXL3_SR_POC_2026-07-30.md`.
+
+**Wynik D1 krok-0 (2026-08-01, `d1_residual_stats.py`, 27 komórek L21):
+residuum passu bazowego jest GAUSSOWSKIE** (JS→Gauss 0.003–0.005 vs
+uniform 0.216; kurtoza ~0; cond_ratio ~1.1; autokorelacja ~0; low-rank
+r128 ≈ 19% energii). Konsekwencje: D1 (kształt kodebooka) sfalsyfikowane,
+D5/sparse-Δ zabite, a kara +13,2% to **dwukrotnie płacona strata
+upakowania** dwóch niezależnych kodów skończonego wymiaru — dokładnie to,
+co eliminuje kod osadzony. **D4 jest główną dźwignią jakości formatu**,
+a pytanie o α ma odpowiedź z danych: stała per rung (bez modulacji
+wartością bazy).
 
 ## Konstrukcja kandydująca — Design B „jedno okno, bity rozplecione"
 
