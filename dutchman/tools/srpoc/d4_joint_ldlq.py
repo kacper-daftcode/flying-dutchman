@@ -49,8 +49,21 @@ RESULTS = os.environ.get("POC_RESULTS", "/poc/results")
 X_EVAL_ROWS = 4096
 
 
+def _qa_cb(qa: dict, K: int, cb: str) -> dict:
+    out = {k: v for k, v in qa.items() if k not in ("mcg", "mul1")}
+    out["K"] = K
+    if cb == "mul1":
+        out["mul1"] = True
+    elif cb == "mcg":
+        out["mcg"] = True
+    else:
+        assert cb == "3inst", cb
+    return out
+
+
 def joint_ldlq(Q, sd: SharedDomain, Kb: int, Kd: int, s_delta: float,
-               lam: float = 0.0, collect: bool = False):
+               lam: float = 0.0, collect: bool = False,
+               base_cb: str = "mul1", delta_cb: str = "mul1"):
     """One LDLQ sweep, two-stage per 16-row block, SPLIT error feedback.
 
     Two parallel error cascades over the same sweep:
@@ -64,8 +77,8 @@ def joint_ldlq(Q, sd: SharedDomain, Kb: int, Kd: int, s_delta: float,
     """
     W = sd.W_reg
     Lm = sd.L
-    qa_b = dict(sd.qa); qa_b["K"] = Kb
-    qa_d = dict(sd.qa); qa_d["K"] = Kd
+    qa_b = _qa_cb(sd.qa, Kb, base_cb)
+    qa_d = _qa_cb(sd.qa, Kd, delta_cb)
     device = W.device
     size_k, size_n = W.shape
     tiles_n = size_n // 16

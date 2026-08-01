@@ -139,9 +139,14 @@ def bytes_for(K: int, k: int, n: int, own_sidecars: bool) -> tuple[int, int]:
 class SharedDomain:
     """One regularize() per tensor; base/delta streams live in its domain."""
 
-    def __init__(self, Q, W: torch.Tensor, H_data: dict, K_reg: int, seed: int):
+    def __init__(self, Q, W: torch.Tensor, H_data: dict, K_reg: int, seed: int,
+                 qa: dict | None = None):
         self.Q = Q
-        qa = qa_base(K_reg, seed)
+        # qa override: the g_scale search inside regularize() quantizes with
+        # THIS qa's codebook — callers encoding the base with a different
+        # codebook (e.g. 3INST to match the standing base pack) must pass a
+        # consistent qa or the scale is tuned for the wrong code.
+        qa = qa or qa_base(K_reg, seed)
         torch.manual_seed(seed)
         q_fb, _H, L, su, diag = Q.finalize_capture_H(H_data, qa, False)
         assert not q_fb, "H finalization fell back (no activations?)"
