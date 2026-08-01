@@ -73,8 +73,14 @@ def code_table(cb: str, device) -> torch.Tensor:
         x = (idx * 0x83DCD12D) & 0xFFFFFFFF
         b = (x & 0xFF) + ((x >> 8) & 0xFF) + ((x >> 16) & 0xFF) + ((x >> 24) & 0xFF)
         h = (b + 0x6400).to(torch.int16).view(torch.float16)
-        k_inv = torch.tensor(0x1EEE, dtype=torch.int16).view(torch.float16)
-        k_bias = torch.tensor(0xC931, dtype=torch.int16).view(torch.float16).item()
+
+        def h16(bits: int) -> torch.Tensor:
+            signed = bits - 0x10000 if bits >= 0x8000 else bits
+            return torch.tensor([signed], dtype=torch.int16) \
+                .view(torch.float16).to(h.device)
+
+        k_inv = h16(0x1EEE)
+        k_bias = h16(0xC931)
         return (h * k_inv + k_bias).float()
     raise ValueError(cb)
 
