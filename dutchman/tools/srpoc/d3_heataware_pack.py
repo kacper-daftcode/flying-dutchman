@@ -71,33 +71,32 @@ def sha256_file(path: str, chunk=1 << 24) -> str:
 
 
 def expert_freqs(layer: int, x_all: torch.Tensor) -> torch.Tensor:
-    gw = load_ckpt_tensor(f"layers.{layer}.ffn.gate.weight").float().to(DEV)
-    try:
-        gb = load_ckpt_tensor(f"layers.{layer}.ffn.gate.bias").float().to(DEV)
-    except KeyError:
-        # DS4-Flash: layers 0-2 route without the selection-bias correction
-        gb = torch.zeros(gw.shape[0], device=DEV)
+    """Routed-mass per expert with the REAL DS4 router: scores =
+    sqrt(softplus(logits)), selection = topk(scores + bias) (noaux_tc).
+    Measured 2026-08-01: the earlier sigmoid approximation overlapped the
+    true hot-96 at 97-98% — kept here exact anyway.
+
+    HASH layers (layer < num_hash_layers, DS4-Flash: 3) route by
+    tid2eid[token_id], NOT by activations — activation-based heat is
+    meaningless there and the near-uniform hash spread makes heat-aware
+    packs pointless: refuse loudly.
+    """
     with open("/model/config.json") as f:
         cfg = json.load(f)
-    topk = int(cfg.get("moe_topk") or cfg.get("num_experts_per_tok") or 6)
-    n_group = int(cfg.get("n_group") or cfg.get("n_groups") or 1)
-    topk_group = int(cfg.get("topk_group") or cfg.get("topk_groups") or n_group)
+    if layer < int(cfg.get("num_hash_layers") or 0):
+        raise ValueError(
+            f"layer {layer} is a HASH-MoE layer (num_hash_layers="
+            f"{cfg.get('num_hash_layers')}): activation-based heat does not "
+            "apply; exclude hash layers from heat-aware builds")
+    gw = load_ckpt_tensor(f"layers.{layer}.ffn.gate.weight").float().to(DEV)
+    gb = load_ckpt_tensor(f"layers.{layer}.ffn.gate.bias").float().to(DEV)
+    topk = int(cfg.get("num_experts_per_tok") or 6)
     n_exp = gw.shape[0]
     counts = torch.zeros(n_exp, dtype=torch.long, device=DEV)
     for i in range(0, x_all.shape[0], 8192):
         xb = x_all[i:i + 8192]
-        scores = torch.sigmoid(xb @ gw.T)
-        sel = scores + gb
-        if n_group > 1:
-            gsz = n_exp // n_group
-            gsel = sel.view(-1, n_group, gsz)
-            gscore = gsel.topk(min(2, gsz), dim=2).values.sum(dim=2)
-            keep = torch.zeros_like(gscore, dtype=torch.bool)
-            keep.scatter_(1, gscore.topk(topk_group, dim=1).indices, True)
-            sel = torch.where(keep.unsqueeze(2), gsel,
-                              torch.full_like(gsel, float("-inf"))) \
-                .view(-1, n_exp)
-        top = sel.topk(topk, dim=1).indices
+        scores = torch.sqrt(F.softplus(xb @ gw.T))
+        top = (scores + gb).topk(topk, dim=1).indices
         counts += torch.bincount(top.flatten(), minlength=n_exp)
     return (counts.float() / counts.sum().clamp_min(1)).cpu()
 

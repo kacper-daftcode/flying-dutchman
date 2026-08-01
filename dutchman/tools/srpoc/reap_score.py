@@ -40,29 +40,23 @@ HOT_SIZES = (48, 96, 128)
 
 
 def router_topk(layer: int, x_all: torch.Tensor):
-    gw = load_ckpt_tensor(f"layers.{layer}.ffn.gate.weight").float().to(DEV)
-    try:
-        gb = load_ckpt_tensor(f"layers.{layer}.ffn.gate.bias").float().to(DEV)
-    except KeyError:
-        gb = torch.zeros(gw.shape[0], device=DEV)
+    """REAL DS4 router (model.py Gate / _topk_softplus_sqrt_torch):
+    scores = sqrt(softplus(logits)); selection = topk(scores + bias)
+    (noaux_tc); weights = selected scores renormalized (x1.5 routed scaling
+    is rank-neutral, skipped). Hash layers (< num_hash_layers) refused —
+    they route by tid2eid[token_id], not activations."""
     with open("/model/config.json") as f:
         cfg = json.load(f)
-    topk = int(cfg.get("moe_topk") or cfg.get("num_experts_per_tok") or 6)
-    n_group = int(cfg.get("n_group") or cfg.get("n_groups") or 1)
-    topk_group = int(cfg.get("topk_group") or cfg.get("topk_groups") or n_group)
+    if layer < int(cfg.get("num_hash_layers") or 0):
+        raise ValueError(f"layer {layer} is a HASH-MoE layer; REAP scoring "
+                         "from activations does not apply")
+    gw = load_ckpt_tensor(f"layers.{layer}.ffn.gate.weight").float().to(DEV)
+    gb = load_ckpt_tensor(f"layers.{layer}.ffn.gate.bias").float().to(DEV)
+    topk = int(cfg.get("num_experts_per_tok") or 6)
     n_exp = gw.shape[0]
-    scores = torch.sigmoid(x_all @ gw.T)
-    sel = scores + gb
-    if n_group > 1:
-        gsz = n_exp // n_group
-        gsel = sel.view(-1, n_group, gsz)
-        gscore = gsel.topk(min(2, gsz), dim=2).values.sum(dim=2)
-        keep = torch.zeros_like(gscore, dtype=torch.bool)
-        keep.scatter_(1, gscore.topk(topk_group, dim=1).indices, True)
-        sel = torch.where(keep.unsqueeze(2), gsel,
-                          torch.full_like(gsel, float("-inf"))).view(-1, n_exp)
-    top_idx = sel.topk(topk, dim=1).indices                      # (rows, k)
-    g_raw = scores.gather(1, top_idx)                            # sigmoid
+    scores = torch.sqrt(F.softplus(x_all @ gw.T))
+    top_idx = (scores + gb).topk(topk, dim=1).indices            # (rows, k)
+    g_raw = scores.gather(1, top_idx)
     g = g_raw / g_raw.sum(dim=1, keepdim=True).clamp_min(1e-12)  # normalized
     return top_idx, g, n_exp
 
