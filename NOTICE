@@ -1,0 +1,13 @@
+Flying Dutchman
+Copyright 2026 the Black Pearl fleet authors
+
+A hard fork of exllamav3 (https://github.com/turboderp-org/exllamav3),
+MIT License, Copyright (c) 2025 Turboderp. The base tree, the EXL3 trellis
+quantization format and the exllamav3_ext kernels are upstream's work.
+
+This fork's original contributions: the `dutchman/` tree — the 2-pass
+(base + residual-Δ) pack toolchain (delta-pack builder, shared-domain SR
+quality probes, GEMM benches, container drivers) — and any in-tree format or
+kernel modifications recorded in UPSTREAM.md from their first commit.
+
+Model weights are not included or redistributed.
