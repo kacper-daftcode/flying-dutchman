@@ -9,13 +9,17 @@ is ~0.38, worse than a cold indep base).
 Heat comes from the real captured activations routed through the layer's
 gate (sigmoid scoring + selection bias, group-aware when config.json
 declares groups). Emission is the UNCHANGED pack-v3 ABI:
-  e{E}.{wn}.k2.{trellis|suh|svh}    replacement base plane (joint-encoded,
-                                    **3INST** — same codebook as the standing
-                                    base pack, so mixed layers serve today)
-  e{E}.{wn}.dk2.{trellis|suh|svh}   its delta (**MUL1**, like the standing
-                                    delta packs); the shared-domain scale
-                                    folds into the sidecar (suh_d = su/s —
-                                    the dereg map is linear)
+  e{E}.{wn}.k{Kb}.{trellis|suh|svh}   replacement base plane (joint-encoded,
+                                      **3INST** — same codebook as the
+                                      standing base pack, so mixed layers
+                                      serve today)
+  e{E}.{wn}.dk{Kd}.{trellis|suh|svh}  its delta (**MUL1**, like the standing
+                                      delta packs); the shared-domain scale
+                                      folds into the sidecar (suh_d = su/s —
+                                      the dereg map is linear)
+Kb/Kd are per projection (order w1,w3,w2): default is the 0731-re-verified
+allocation law base (2,2,1) + delta (2,2,3). The DS4-Flash (old) 49 GB
+build used uniform 2/2 (`--alloc-base 2,2,2 --alloc-delta 2,2,2`).
 Overlay policy (manifest): hot experts read BOTH sections from this pack
 (their standing base AND standing delta sections are superseded together —
 the old delta was built against the old base dequant); cold experts stay
@@ -146,35 +150,37 @@ def build_layer(Q, L: int, args) -> None:
         seed = SEED0 + 10000 * E
         for wn in ("w1", "w3", "w2"):
             W = Wt[wn]
+            Kb, Kd = args.alloc_b[wn], args.alloc_d[wn]
             Hd = {"H": cap["H"].clone().to(DEV), "count": cap["count"],
                   "finalized": False} if wn != "w2" else \
                  {"H": H2_sum.clone(), "count": n_h, "finalized": False}
             # 3INST-consistent qa: the base stream encodes 3INST, so the
             # regularization g_scale must be searched with the same code
-            qa3 = qa_base(2, seed + 102)
+            qa3 = qa_base(Kb, seed + 102)
             qa3.pop("mul1", None)
-            sd = SharedDomain(Q, W, Hd, 2, seed + 102, qa=qa3)
-            wq_b, _ = sd.ldlq(sd.W_reg, 2)
+            sd = SharedDomain(Q, W, Hd, Kb, seed + 102, qa=qa3)
+            wq_b, _ = sd.ldlq(sd.W_reg, Kb)
             resid_std = (sd.W_reg - wq_b).square().mean().sqrt().item()
             del wq_b
             s_delta = Q.codebook_scale / max(resid_std, 1e-12)
             bq, cq, enc_b, enc_d = joint_ldlq(
-                Q, sd, 2, 2, s_delta, lam=args.lam, collect=True,
+                Q, sd, Kb, Kd, s_delta, lam=args.lam, collect=True,
                 base_cb="3inst", delta_cb="mul1")
             if validate:
                 rec[wn] = sd.dereg(cq).half()
-            qa_b = dict(sd.qa); qa_b["K"] = 2
+            qa_b = dict(sd.qa); qa_b["K"] = Kb
+            qa_d = dict(sd.qa); qa_d["K"] = Kd
             suh = sd.su_f.flatten().half().cpu()
             svh = sd.sv_f.flatten().half().cpu()
-            out_tensors[f"e{E}.{wn}.k2.trellis"] = \
+            out_tensors[f"e{E}.{wn}.k{Kb}.trellis"] = \
                 Q.pack_trellis(enc_b, qa_b).cpu()
-            out_tensors[f"e{E}.{wn}.k2.suh"] = suh
-            out_tensors[f"e{E}.{wn}.k2.svh"] = svh
-            out_tensors[f"e{E}.{wn}.dk2.trellis"] = \
-                Q.pack_trellis(enc_d, qa_b).cpu()
-            out_tensors[f"e{E}.{wn}.dk2.suh"] = \
+            out_tensors[f"e{E}.{wn}.k{Kb}.suh"] = suh
+            out_tensors[f"e{E}.{wn}.k{Kb}.svh"] = svh
+            out_tensors[f"e{E}.{wn}.dk{Kd}.trellis"] = \
+                Q.pack_trellis(enc_d, qa_d).cpu()
+            out_tensors[f"e{E}.{wn}.dk{Kd}.suh"] = \
                 (sd.su_f.flatten() / s_delta).half().cpu()
-            out_tensors[f"e{E}.{wn}.dk2.svh"] = svh.clone()
+            out_tensors[f"e{E}.{wn}.dk{Kd}.svh"] = svh.clone()
             del bq, cq, enc_b, enc_d, sd, Hd
         per_expert[str(E)] = dict(freq=round(freqs[E].item(), 6))
         if validate:
@@ -199,6 +205,7 @@ def build_layer(Q, L: int, args) -> None:
         coverage_target=args.coverage, max_hot=args.max_hot,
         base_pack=os.path.basename(base_file), base_pack_sha256=base_sha,
         construction="joint-feedback two-stage LDLQ (sr22-joint)",
+        alloc_base=args.alloc_b, alloc_delta=args.alloc_d,
         base_codebook="3inst", delta_codebook="mul1",
         overlay_policy="hot experts read base AND delta from THIS pack "
                        "(their standing base+delta sections are superseded "
@@ -214,6 +221,14 @@ def build_layer(Q, L: int, args) -> None:
           f"{manifest['built_s']}s", flush=True)
 
 
+def parse_alloc(spec: str, what: str) -> dict[str, int]:
+    ks = [int(k) for k in spec.split(",")]
+    if len(ks) != 3 or not all(1 <= k <= 8 for k in ks):
+        raise SystemExit(f"--alloc-{what} must be 3 ints in 1..8 "
+                         f"(order w1,w3,w2), got {spec!r}")
+    return dict(zip(("w1", "w3", "w2"), ks))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--layers", type=str, default="21",
@@ -221,9 +236,16 @@ def main():
     ap.add_argument("--coverage", type=float, default=0.95)
     ap.add_argument("--max-hot", type=int, default=96)
     ap.add_argument("--lam", type=float, default=0.0)
+    ap.add_argument("--alloc-base", type=str, default="2,2,1",
+                    help="K bazy per projekcja w1,w3,w2 (prawo 0731: 2,2,1)")
+    ap.add_argument("--alloc-delta", type=str, default="2,2,3",
+                    help="K delty per projekcja w1,w3,w2 (prawo 0731: 2,2,3)")
     ap.add_argument("--validate-every", type=int, default=16)
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()
+    args.alloc_b = parse_alloc(args.alloc_base, "base")
+    args.alloc_d = parse_alloc(args.alloc_delta, "delta")
+    print(f"alloc base={args.alloc_b} delta={args.alloc_d}", flush=True)
 
     if "-" in args.layers:
         a, b = args.layers.split("-")
