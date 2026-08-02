@@ -82,10 +82,23 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--layer", type=int, default=21)
     ap.add_argument("--kd", type=int, default=2)
+    # [P] 2026-08-02, item 9 (1.67 track): per-projection delta K and the
+    # base w2 rung. The winning allocation (P_ALLOC_GRID rounds 2-3) is
+    # base (2,2,1) + delta (2,2,3): --base-w2k 1 --kd13 2 --kd2 3.
+    # Defaults reproduce the legacy uniform behavior exactly.
+    ap.add_argument("--kd13", type=int, default=None,
+                    help="delta K for w1/w3 (default: --kd)")
+    ap.add_argument("--kd2", type=int, default=None,
+                    help="delta K for w2 (default: --kd)")
+    ap.add_argument("--base-w2k", type=int, default=2,
+                    help="base pack rung for w2 dequant (w13 is always k2)")
     ap.add_argument("--experts", type=str, default="all")
     ap.add_argument("--validate-every", type=int, default=64)
     args = ap.parse_args()
     L, Kd = args.layer, args.kd
+    kd13 = args.kd13 if args.kd13 is not None else Kd
+    kd2 = args.kd2 if args.kd2 is not None else Kd
+    base_w2k = args.base_w2k
     experts = list(range(256)) if args.experts == "all" \
         else [int(e) for e in args.experts.split(",")]
 
@@ -104,8 +117,10 @@ def main():
                        weights_only=False).to(DEV).float()
 
     out_tensors: dict[str, torch.Tensor] = {}
-    manifest = dict(layer=L, kd=Kd, base_pack=os.path.basename(base_file),
-                    base_pack_sha256=base_sha, base_variant="k2",
+    base_variant = "k2" if base_w2k == 2 else f"w13k2+w2k{base_w2k}"
+    manifest = dict(layer=L, kd=Kd, kd13=kd13, kd2=kd2, base_w2k=base_w2k,
+                    base_pack=os.path.basename(base_file),
+                    base_pack_sha256=base_sha, base_variant=base_variant,
                     construction="independent-residual (PoC 2026-07-30, "
                                  "session M: beats shared-domain; ICM none)",
                     # codebook == base_codebook (detected from the base pack,
@@ -140,7 +155,9 @@ def main():
 
             recon = {}
             for wn in ("w1", "w3", "w2"):
-                Wb = dequant_base(Q, ext, f, E, wn, mcg, mul1)
+                kb = 2 if wn in ("w1", "w3") else base_w2k
+                kd = kd13 if wn in ("w1", "w3") else kd2
+                Wb = dequant_base(Q, ext, f, E, wn, mcg, mul1, k_base=kb)
                 resid = (Wt[wn] - Wb).contiguous()
                 # NOTE: quantize_exl3 transforms its input IN PLACE
                 # (regularize) — metrics on `resid` must be taken up front.
@@ -148,10 +165,10 @@ def main():
                 Hd = H13_data if wn in ("w1", "w3") else H2_data
                 seed = 77000 + 1000 * L + 4 * E + ("w1", "w3", "w2").index(wn)
                 wq_d, perr, pk = Q.quantize_exl3(
-                    resid, Hd, qa_base(Kd, seed), True)
+                    resid, Hd, qa_base(kd, seed), True)
                 for sub, t in pk.items():
                     if sub in ("trellis", "suh", "svh"):
-                        out_tensors[f"e{E}.{wn}.dk{Kd}.{sub}"] = \
+                        out_tensors[f"e{E}.{wn}.dk{kd}.{sub}"] = \
                             t.contiguous().cpu()
                 manifest["tensors"][f"e{E}.{wn}"] = dict(
                     proxy_err=float(perr), resid_rel=float(resid_rel))
@@ -165,7 +182,8 @@ def main():
                                   recon["w3"].float(), recon["w2"].float())
                 b = rel_rms(yb - y0, y0)
                 manifest["validation"][f"e{E}"] = dict(block_rel=float(b))
-                print(f"[{ei+1}/{len(experts)}] E{E} block(base+dk{Kd}) "
+                print(f"[{ei+1}/{len(experts)}] E{E} "
+                      f"block(b-w2k{base_w2k}+d{kd13}{kd13}{kd2}) "
                       f"rel={b:.4f}  elapsed={time.time()-t_start:.0f}s")
             elif ei % 8 == 0:
                 print(f"[{ei+1}/{len(experts)}] E{E} "
