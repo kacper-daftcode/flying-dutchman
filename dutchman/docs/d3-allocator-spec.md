@@ -1,4 +1,4 @@
-# D3 — spec alokatora budżetowego packów (szkic v1, 2026-08-01)
+# D3 — spec alokatora budżetowego packów (szkic v1.1, 2026-08-02)
 
 Cel: zastąpić ręczne mixy (W2K 1.67/2.35, uniform hot-sety) jednym
 offline'owym plannerem, który pod budżet GB rozdziela **cztery decyzje**
@@ -21,7 +21,13 @@ rezydencji dla servingu.
 ## Decyzje i ich reguły
 
 1. **Rung K bazy** per (L, E, proj): budżet → w2 dostaje wyższy rung przed
-   w13 (w2-heavy); eksperci wg reap_sum malejąco.
+   w13 (w2-heavy); eksperci wg reap_sum malejąco. Punkt startowy dla 0731:
+   prawo re-zweryfikowane przez [P] — baza **(2,2,1)**, delta **(2,2,3)**
+   (w1,w3,w2); builder heat-packów przyjmuje to per projekcję
+   (`--alloc-base/--alloc-delta`, manifest niesie `alloc_base/alloc_delta`).
+   *Werdykt reap 08-01 (40 warstw): overlap top-96 freq↔reap_sum 83–95%;
+   unia dodaje 5–12 E/warstwę o masie 1.0–2.5% (~0.1–0.2% ważonej jakości)
+   → reap_sum służy jako KRYTERIUM RANKINGU, bez osobnego fix-setu.*
 2. **Konstrukcja** per (L, E): `joint-λ0` ⟺ ekspert w zbiorze
    pin-rezydentnym (delta zawsze w puli); inaczej `indep`. Zbiór
    pin-rezydentny ≤ pojemność puli − margines dynamiczny.
@@ -57,6 +63,8 @@ i bez diety (chyba że histogram tokenów pokaże skos); uniform rung.
 - Aktualizacja planu przy driftach workloadu (re-plan z KPI heat vs koszt
   przebudowy packa — packi per warstwa są wznawialne, więc re-plan może
   być przyrostowy).
-- 0731: plan liczony od zera na nowych capture'ach (generator do
-  odtworzenia — skrypty exl3-ab utracone; router odtworzony i zapisany
-  w reap_score.py, hash-warstwy liczone z tid2eid).
+- 0731: plan liczony od zera na nowych capture'ach — **capture-0731 jest**
+  (130 plików, [P], `exl3-ab/capture-0731/`); config zweryfikowany:
+  `expert_dtype=fp4` (dequant bez zmian), hash=3, sqrtsoftplus. Czeka na
+  packi bazowe 0731 ([P]/[I]); rekonstrukcja źródła capture'a do forka
+  nadal otwarta (TODO [P]).
