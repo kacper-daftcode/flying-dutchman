@@ -61,11 +61,11 @@ def main():
         for E in experts:
             W = load_expert_weights(L, E)
             y0 = swiglu_block(xs, W["w1"], W["w3"], W["w2"])
-            # the builder quantizes with qa_base (mul1=True)
-            w1 = dequant_base(Q, ext, f, E, "w1", False, True, 2)
-            w3 = dequant_base(Q, ext, f, E, "w3", False, True, 2)
+            # serving-base convention: 3INST codebook (mcg=F, mul1=F)
+            w1 = dequant_base(Q, ext, f, E, "w1", False, False, 2)
+            w3 = dequant_base(Q, ext, f, E, "w3", False, False, 2)
             for tag, w2k in (("222", 2), ("221", 1)):
-                w2 = dequant_base(Q, ext, f, E, "w2", False, True, w2k)
+                w2 = dequant_base(Q, ext, f, E, "w2", False, False, w2k)
                 b = rel_rms(swiglu_block(xs, w1, w3, w2) - y0, y0)
                 blocks[tag].append(b)
                 print(f"  E{E} b{tag}-solo block={b:.4f}")

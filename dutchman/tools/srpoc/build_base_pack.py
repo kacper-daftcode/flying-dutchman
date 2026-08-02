@@ -28,12 +28,22 @@ import torch.nn.functional as F
 from safetensors.torch import save_file
 
 from exl3_import import load_exl3
-from sr_poc import SWIGLU_LIMIT, load_expert_weights, qa_base
+from sr_poc import SWIGLU_LIMIT, load_expert_weights
 
 DEV = "cuda:0"
 H2_TOKENS = 8192          # old manifest: "8192 tokens" for the w2 Hessian
 W13_KS = (2,)
 W2_KS = (1, 2, 3)
+
+
+def qa_3inst(K: int, seed: int) -> dict:
+    """Serving-base quant args: the pack-v3 convention is a 3INST-codebook
+    BASE + MUL1 delta (moe_w2_cubit guards it; the unified dispatch decodes
+    the base stream with mults slot 0). sr_poc's qa_base sets mul1=True and
+    must NOT be used for base tensors — [Q] hit the same trap on the
+    heat-aware packs ("3INST base resolves the codebook caveat")."""
+    return {"K": K, "devices": [DEV], "seed": seed, "sigma_reg": 0.025,
+            "apply_out_scales": True}
 
 
 def det_seed(layer: int, expert: int, proj: str, K: int) -> int:
@@ -93,7 +103,7 @@ def build_layer(Q, layer: int, out_dir: str) -> None:
         for proj, K, H_data in jobs:
             seed = det_seed(layer, e, proj, K)
             wq, perr, pk = Q.quantize_exl3(
-                W[proj].clone(), H_data, qa_base(K, seed), False)
+                W[proj].clone(), H_data, qa_3inst(K, seed), False)
             base = f"e{e}.{proj}.k{K}"
             tensors[f"{base}.trellis"] = pk["trellis"].to("cpu",
                                                           torch.int16)
@@ -118,6 +128,7 @@ def build_layer(Q, layer: int, out_dir: str) -> None:
         "h2": f"per-expert, real x through real w1/w3, {H2_TOKENS} tokens, "
               f"swiglu_limit={SWIGLU_LIMIT}",
         "source": "ds4-flash-0731 FP4 dequant",
+        "codebook": "3inst",
         "seconds": round(time.time() - t_start, 1),
         "meta": meta,
     }
