@@ -13,17 +13,20 @@ delta packs.
 What lives here today:
 
 - **`dutchman/tools/srpoc/`** — the 2-pass (base + Δ) trellis-format
-  toolchain, promoted from research scripts to first-party code:
-  - `build_delta_pack.py` — builds residual **ΔK packs** against a quantized
-    base (the fleet's serving delta-tier feeds from these; SHA-bound to the
-    base pack),
-  - `sr_poc.py` — quality A/B on real DS4 experts (direct K1–K4 vs
-    shared-domain SR vs independent-residual; real H + activations),
-  - `exl3_import.py` — stub-import of the exllamav3 quantizer + JIT ext
-    inside serving containers,
-  - `bench_gemm.py` — decode-shape GEMM timing (K4 vs K2+K2 pair) and
-    pack→GEMM storage-path correctness,
-  - `p5_defense.py`, launch scripts — validation drivers.
+  toolchain, promoted from research scripts to first-party code (full
+  index: `dutchman/tools/srpoc/README.md`):
+  - root: pack builders (`build_base_pack.py`, `build_delta_pack.py`,
+    `d3_heataware_pack.py`, SHA-bound manifests), the **D3 allocator**
+    (`d3_alloc_plan.py` — budget planner with an operating-mode axis:
+    fleet / static / stream), `exl3_import.py` (quantizer + JIT ext
+    inside serving containers), quality drivers (`sr_poc.py`,
+    `p5_defense.py`, `reap_score.py`),
+  - `rigs/` — model-family capture + comparison rigs (DS4, Moonlight,
+    Qwen3.6 incl. the official-NVFP4 baseline),
+  - `probes/` — resolved one-shot studies (D1/D4 verdicts, alloc grid,
+    routing lookahead),
+  - `bench/` — GEMM decode timing, sustained-H2D envelope,
+  - `launch/` — container launchers.
 - The base tree itself — untouched at the pinned release for now. Format and
   kernel experiments (shared-domain SR, w2-heavy per-projection allocation,
   sparse-Δ slots) land **in-tree** as they graduate from the fleet's research
