@@ -97,9 +97,18 @@ strumień do ~0.5–1 GB/token → kilkanaście ms/token do ukrycia
 prefetchem; realistycznie O(20–40) tok/s. Klocki istnieją: sloty
 2.1×/GiB vs FP4, heat/reap → pin-set, lookahead 0.918, Δ-pool jako
 gotowy pager (slot-take/H2D/MRU) do odwrócenia na bazę. Do zbudowania
-(strona BP): pager bazy, wątek prefetchu (sized „worth a session"),
-mikro-bench sustained H2D + overlap; caveat C>1: batch mnoży bajty
-strumienia (unia ekspertów batcha) — i tak dispatch-bound dziś.
+(strona BP): pager bazy, wątek prefetchu (sized „worth a session");
+caveat C>1: batch mnoży bajty strumienia (unia ekspertów batcha) —
+i tak dispatch-bound dziś.
+
+**H2D ZMIERZONE ([R] 08-03, `bench_h2d.py`, results/bench_h2d_*.json):**
+5090: pinned **56.4–56.5 GB/s sustained na slot-size (6–7 MiB)**, bez
+degradacji pod pełnym GEMM-em (kara compute tylko ~3%; copy engine
+niezależny); pageable na slot-size 48 GB/s (−15% — pager MUSI używać
+pinned pool). PRO6000 identycznie (56–57 GB/s; kara GEMM ~6%).
+Wniosek do koperty: 673 MiB/token → **12.5 ms/token** transferu;
+prefetch@24 przy 20 tok/s = 0.88 budżetu PCIe (plan
+`alloc_plan_stream.json` re-emitowany z 56.4).
 
 ## Otwarte (świadomie)
 
