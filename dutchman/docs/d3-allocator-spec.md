@@ -31,6 +31,15 @@ rezydencji dla servingu.
 2. **Konstrukcja** per (L, E): `joint-λ0` ⟺ ekspert w zbiorze
    pin-rezydentnym (delta zawsze w puli); inaczej `indep`. Zbiór
    pin-rezydentny ≤ pojemność puli − margines dynamiczny.
+   *WERDYKT SERVE-SIDE 08-03 (parowane A/B, komórka certowa 0731):
+   overlay joint-λ0 jest jakościowo NEUTRALNY przy gate+Δ-pool(need) —
+   GSM8K-200 192/200==baseline @23G, 191 vs 192 @6G/873 slotów, GPQA-40
+   31 vs 32 (wszystkie p=1). Gate+pula pokrywają gorące ścieżki zanim
+   joint-baza ma co poprawiać. Konstrukcja joint zostaje w spec TYLKO
+   dla reżimów bez puli (brak host-RAM/NVMe, cold-start, architektura
+   bez Δ-pool) — dla konfiguracji produkcyjnych alokator ma wybierać
+   `indep` (tańszy build). Pełny werdykt:
+   exl3-heat-pack-ds4/VERDICT-2026-08-03.md.*
 3. **Rezydencja packa** („dieta"): dolne ~10–25% wg reap_sum poza packiem
    (fallback NVMe); ryzyko = latencja, nie jakość. Prób: masa trafień w
    wycięty ogon musi być ≤ ułamka % (mierzalna online).
