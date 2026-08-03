@@ -1,4 +1,4 @@
-# D3 — spec alokatora budżetowego packów (szkic v1.1, 2026-08-02)
+# D3 — spec alokatora budżetowego packów (szkic v1.2, 2026-08-03)
 
 Cel: zastąpić ręczne mixy (W2K 1.67/2.35, uniform hot-sety) jednym
 offline'owym plannerem, który pod budżet GB rozdziela **cztery decyzje**
@@ -64,6 +64,42 @@ i bez diety (chyba że histogram tokenów pokaże skos); uniform rung.
 2. Boot + parity (`test_moe_w2_exl3_delta.py` + overlay smoke).
 3. A/B na żywym serwie wg protokołu P6 (parowane GSM8K/GPQA vs kotwice),
    z KPI: fire-rate bramki, miss-mass diety, udział replayów.
+
+## Tryb pracy jako oś alokatora (v1.2, [R] 2026-08-03)
+
+Korekta usera: gate+Δ-pool NIE jest jedynym trybem pracy — werdykt
+serve-side 08-03 (joint neutralny) dotyczy wyłącznie tego trybu.
+Planner dostaje **tryb jako wejście**, bo tryb zmienia funkcję celu:
+
+| tryb | rezydencja | właściwy format | reguły specjalne |
+|---|---|---|---|
+| 1. flota gate+Δ-pool (produkcja) | baza + Δ dosuwana (need) | baza indep + ΔK w puli | dieta dozwolona (fallback NVMe); joint NIE (neutralny, droższy build) |
+| 2. statyczny budżet bez puli (konsumencki VRAM, brak host-RAM/NVMe, deploy bez Δ-poola) | wszystko co w packu | **direct mixed-rung per heat** (K4/K3/K2/K1.67) — bez base+Δ: unika kary 2-passu (+12–14%, 3 rodziny wag) i kosztu dual-GEMM | dieta ZABRONIONA (brak fallbacku); guardraile ostrzejsze; heat-aware rungi = jedyna dźwignia jakości |
+| 3. dystrybucja/ekosystem exl3, budżety elastyczne | baza zawsze; Δ-sidecary wedle VRAM konsumenta | pack-v3: baza + Δ SHA-bound; **joint-λ0 dla hot-setu** (+9–11%/ekspert przy Δ typowo rezydentnej), indep dla zimnych (obrona bazy-solo) | jedyny tryb z produkcyjnym sensem jointa; wymaga toru D2-ext u konsumenta (fuzja dwuplanowego dekodu) |
+| 4. cold-start floty | okno zimnej puli | jak tryb 1 | pokryty warm-start seedem ([Q] 08-03, 89.9% WARM) — joint zbędny |
+| 5. **VRAM < baza: streaming ekspertów** (frontier MoE na 1 karcie konsumenckiej; klasa FloE/HOBBIT) | odwrócona: pin-set + bufor strumienia; BAZA stronicowana | pin-set: joint-λ0 + Δ rezydentna (jak tryb 3); strumień: baza-only na niskim K (defense 90.5%); Δ dociągana przy headroomie pasma | budżet DWUWALUTOWY (GB rezydencji + GB/s PCIe); decyzje: pin-set, K-strumienia per zimny ekspert (K1.67 ≈ 2.4× mniej bajtów/fetch niż K4), głębokość prefetchu; **prefetch lookahead = mechanizm krytyczny** (step-0: recall@24 0.918); gate-replay w formie fetch-Δ→replay (latencja fetchu w pętli fire'a) |
+
+Konsekwencje: (a) odbudowa heat-packów na 0731 jest przypięta do
+trybów 2/3/5 (produkt statyczny/ekosystemowy/streamingowy), nie do
+produkcji floty; kasacja DEPRECATED packów wg oryginalnego kryterium.
+(b) Zmierzony koszt własności progresywnej: base+Δ vs direct przy
+tych samych bitach = +12–14% block (DS4/Moonlight/Qwen3.6) — w trybie
+2 to czysta strata, w trybach 1/3/5 kupuje
+promowalność/elastyczność/adaptację pasma. (c) Wyjście plannera
+niesie pole `mode`; buildery wybierają direct vs base+Δ per tryb,
+nie per przyzwyczajenie.
+
+Koperta trybu 5 (DS4-0731, baza 109 GB ≈ 9.7 MiB/ekspert, 43L×top-8):
+bez cache ~3.3 GB/token → sufit ~17 tok/s na PCIe5 x16 (~55–60 GB/s
+efektywnie) — nierealne bez ciepła; pin-set 16–20 GB (reszta 32 GB
+5090 po atencji+KV) przy koncentracji hot-96 ≈ 83.5% masy (L21) tnie
+strumień do ~0.5–1 GB/token → kilkanaście ms/token do ukrycia
+prefetchem; realistycznie O(20–40) tok/s. Klocki istnieją: sloty
+2.1×/GiB vs FP4, heat/reap → pin-set, lookahead 0.918, Δ-pool jako
+gotowy pager (slot-take/H2D/MRU) do odwrócenia na bazę. Do zbudowania
+(strona BP): pager bazy, wątek prefetchu (sized „worth a session"),
+mikro-bench sustained H2D + overlap; caveat C>1: batch mnoży bajty
+strumienia (unia ekspertów batcha) — i tak dispatch-bound dziś.
 
 ## Otwarte (świadomie)
 
