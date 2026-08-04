@@ -696,8 +696,18 @@ def main() -> None:
     }
     write_json_atomic(args.output, payload)
 
+    def canary_mid() -> None:
+        # Bursty co-tenants that start and stop with the run slip past the
+        # start/end bracket (observed 2026-08-04: a ghost twin bench doubled
+        # every record while both endpoints read clean); sample between groups
+        payload["canary"].setdefault("mid_us", []).append(
+            round(mgemm_floor_us(ext, canary_warmup, canary_iters), 4)
+        )
+        write_json_atomic(args.output, payload)
+
     if "gemm" in requested:
         bench_single_gemm(ext, payload, args)
+        canary_mid()
     if "mgemm" in requested:
         streams = (
             (Stream("gate/up", HIDDEN, INTERMEDIATE, 2, "3INST"), "base-221"),
@@ -717,10 +727,13 @@ def main() -> None:
                 reduction=stream.name == "down",
             )
             torch.cuda.empty_cache()
+        canary_mid()
     if "layer" in requested:
         bench_layer(ext, payload, args, m_values)
+        canary_mid()
     if "moe" in requested:
         bench_moe(ext, payload, args, m_values)
+        canary_mid()
 
     canary = payload["canary"]
     canary["end_us"] = round(
@@ -730,8 +743,13 @@ def main() -> None:
         (canary["end_us"] / canary["start_us"] - 1.0) * 100.0, 2
     )
     # Drift means the box changed under the run (co-tenant, clocks): the
-    # 2026-08-03 overnight baseline doubled exactly this way.
-    canary["clean"] = abs(canary["drift_pct"]) <= 20.0
+    # 2026-08-03 overnight baseline doubled exactly this way. Judge every
+    # sample (start, mid, end) against the run minimum.
+    all_us = [canary["start_us"], canary["end_us"], *canary.get("mid_us", [])]
+    canary["worst_vs_min_pct"] = round(
+        (max(all_us) / min(all_us) - 1.0) * 100.0, 2
+    )
+    canary["clean"] = canary["worst_vs_min_pct"] <= 20.0
     write_json_atomic(args.output, payload)
     print(
         f"canary floor {canary['start_us']:.2f} -> {canary['end_us']:.2f} us "
