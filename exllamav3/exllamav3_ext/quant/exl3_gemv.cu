@@ -24,6 +24,11 @@ config wins 15-60% at attention-projection sizes (n <= 4096), the wide config wi
 large-n/small-k FFN sizes. Big-k x big-n shapes lose slightly and fall through to the regular
 kernel, as do other architectures (Ada/Blackwell are memory-bound here and keep the regular
 kernel), bpw != 4, and m > 8.
+
+cb0 (3INST) below K4 was originally excluded (no instances). Measured on sm_120 (RTX PRO 6000,
+k=4096 n=2048 m=1, hot): K2-cb0 gemv 12.3 us vs 14.4 us for the properly tuned cooperative
+kernel (-14%), flat through m=8; K3-cb0 12.4 us; matches the MCG (cb1) gemv exactly, so the
+per-K envelope rules now apply to cb0 too. Ampere remains unvalidated for cb0 below K4.
 */
 
 static int exl3_gemv_env_mode()
@@ -47,7 +52,6 @@ static int exl3_gemv_cfg(int cc, int size_m, int size_k, int size_n, int K, int 
 {
     if (mode == 0) return -1;
     if (K < 2 || K > 4) return -1;
-    if (K != 4 && cb == 0) return -1;
     if (size_m > EXL3_GEMV_MAX_M) return -1;
     if (size_k % 128 || size_n % 128) return -1;
     //if (cc != CC_AMPERE) return -1;  // measured win on Ampere; Ada/Blackwell are memory-bound here
@@ -82,8 +86,10 @@ static void* exl3_gemv_select_kernel(int bits, int cb, bool c_fp32, int mmode, i
         SEL(bits_, cb_, true,  0, 0, sm_) SEL(bits_, cb_, true,  0, 1, sm_) \
         SEL(bits_, cb_, true,  1, 0, sm_) SEL(bits_, cb_, true,  1, 1, sm_)
     SEL_GRID(4, 0, false) SEL_GRID(4, 1, false) SEL_GRID(4, 2, false)
-    SEL_GRID(2, 1, false) SEL_GRID(2, 2, false) SEL_GRID(2, 1, true) SEL_GRID(2, 2, true)
-    SEL_GRID(3, 1, false) SEL_GRID(3, 2, false) SEL_GRID(3, 1, true) SEL_GRID(3, 2, true)
+    SEL_GRID(2, 0, false) SEL_GRID(2, 1, false) SEL_GRID(2, 2, false)
+    SEL_GRID(2, 0, true) SEL_GRID(2, 1, true) SEL_GRID(2, 2, true)
+    SEL_GRID(3, 0, false) SEL_GRID(3, 1, false) SEL_GRID(3, 2, false)
+    SEL_GRID(3, 0, true) SEL_GRID(3, 1, true) SEL_GRID(3, 2, true)
     #undef SEL_GRID
     #undef SEL
     return nullptr;
@@ -109,7 +115,6 @@ bool exl3_gemv_try_launch
     // that could actually take this path
     if (!has_su_sv) return false;
     if (K < 2 || K > 4) return false;
-    if (K != 4 && cb == 0) return false;
     if (size_m > EXL3_GEMV_MAX_M) return false;
     if (size_k % 128 || size_n % 128) return false;
 
