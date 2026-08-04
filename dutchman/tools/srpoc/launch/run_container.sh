@@ -15,6 +15,24 @@ GPU=${GPU:-5}
 IMAGE=vllm-moet-sm120:v024-db13b2e9c
 MODEL=${MODEL:-/workspace/ds4flash-official}
 CAPTURE=${CAPTURE:-/root/workspace/exl3-ab/capture}
+WT=${WT:-/workspace/vllm-wt-exl3-delta}
+BASEPACK=${BASEPACK:-/root/moet-serve-0731/exl3-packs-ds4}
+DELTAPACK=${DELTAPACK:-/root/moet-serve-0731/exl3-sr-delta-0731}
+KERNEL_LAB=${KERNEL_LAB:-0}
+
+LAB_MOUNTS=()
+if [ "$KERNEL_LAB" = "1" ]; then
+  for path in "$WT" "$BASEPACK" "$DELTAPACK"; do
+    if [ ! -d "$path" ]; then
+      echo "ABORT: kernel-lab mount does not exist: $path"; exit 1
+    fi
+  done
+  LAB_MOUNTS=(
+    -v "$WT":/wt:ro
+    -v "$BASEPACK":/basepack:ro
+    -v "$DELTAPACK":/delta-pack:ro
+  )
+fi
 
 # check-and-hold (protocol rule 0)
 n=$(nvidia-smi -i "$GPU" --query-compute-apps=pid --format=csv,noheader | grep -c . || true)
@@ -31,6 +49,7 @@ docker run -d --init --name "$NAME" --gpus "\"device=$GPU\"" \
   -v /workspace/flying-dutchman:/fd:ro \
   -v "$MODEL":/model:ro \
   -v "$CAPTURE":/capture:ro \
+  "${LAB_MOUNTS[@]}" \
   -v /workspace/vllm-moet/internal/exl3-sr-poc:/poc \
   -e PYTHONPATH=/fd/dutchman/tools/srpoc \
   -e EXL3_REPO=/fd \
