@@ -150,10 +150,12 @@ int exl3_gemm_gr
     // if (svh_ptr)
         // TORCH_CHECK_SHAPES(svh.value(), 0, B, 1, 16);
 
-    // Device properties
+    // Device properties. force_num_sms <= 0 means auto, matching force_shape_idx: the autotune
+    // gate below already treats -1 that way, and `force_num_sms ? :` would otherwise cap every
+    // autotune candidate at MAX(-1, 1) = 1 SM (whole-GEMM-on-one-SM, a silent ~26x degradation)
     int device;
     cudaGetDevice(&device);
-    int num_sms = force_num_sms ? force_num_sms : DevCtx::instance().get_num_sms(device);
+    int num_sms = force_num_sms > 0 ? force_num_sms : DevCtx::instance().get_num_sms(device);
     int cc = DevCtx::instance().get_cc(device);
     int* locks = DevCtx::instance().get_locks(device);
 
@@ -450,11 +452,11 @@ int exl3_mgemm_gr
     int size_k = A.size(2);
     int size_n = C.size(2);
 
-    // Device properties
+    // Device properties. force_num_sms <= 0 = auto (see the gemm path)
     int device;
     cudaGetDevice(&device);
     int total_sms = DevCtx::instance().get_num_sms(device);
-    int num_sms = force_num_sms ? force_num_sms : total_sms;
+    int num_sms = force_num_sms > 0 ? force_num_sms : total_sms;
     int cc = DevCtx::instance().get_cc(device);
     int* locks = DevCtx::instance().get_locks(device);
 

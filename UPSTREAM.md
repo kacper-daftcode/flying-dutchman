@@ -12,7 +12,7 @@ backports between jumps, and the jump log. Append-only.
 |---|---|
 | **base tag** | `v1.3.0` (turboderp-org/exllamav3, 2026-07-31) |
 | **in-tree delta vs base** | run `python3 dutchman/tools/base_delta.py` for the live report |
-| **compiled ext delta** | none yet — `exllamav3_ext` is bit-identical to upstream. The first kernel/format change flips distribution from "pip install upstream wheel works too" to "install this fork from source / our wheels" — `base_delta.py` reports ext drift loudly |
+| **compiled ext delta** | **FLIPPED 2026-08-04** (kernel campaign, track 1): `exllamav3_ext` now differs from the upstream `v1.3.0` wheel — install this fork from source / our wheels; upstream wheels are no longer drop-in. First change: `force_num_sms=-1` autotune poisoning fix in `exl3_gemm`/`exl3_mgemm` (silent 26x single-B degradation when callers follow the `force_shape_idx=-1` auto convention; upstream PR planned). `base_delta.py` reports the live ext drift |
 | **serving pin context** | the fleet's serving containers pinned exllamav3 `v1.2.1`; session-O assessed `v1.2.1 → v1.3.0` as kernel-identical in the window (conversion-side gains: non-finite-H fallbacks). Adopting `v1.3.0` for serving is a recipes-level bump on the Black Pearl side |
 
 ## The jump policy
