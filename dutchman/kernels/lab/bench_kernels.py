@@ -512,19 +512,33 @@ def bench_layer(
 
 
 class FusedMoeStep:
-    """AS-IS single-plan exl3_moe baseline using MUL1 streams."""
+    """Single-plan exl3_moe step for one codebook and one (Kg, Ku, Kd) plan.
 
-    def __init__(self, ext: Any, m: int) -> None:
+    Kg == Ku == Kd runs the compile-time-K instances; mixed plans (both
+    serving plans: base 2,2,1 and delta 2,2,3) hit the runtime-K path,
+    which measures ~2.2x slower at M=1 — a named track-2.2 work item.
+    """
+
+    def __init__(
+        self,
+        ext: Any,
+        m: int,
+        plan: tuple[int, int, int] = (2, 2, 3),
+        codebook: str = "MUL1",
+    ) -> None:
         self.ext = ext
         self.m = m
+        self.plan = plan
+        self.codebook = codebook
+        k_gate, k_up, k_down = plan
         self.gate = PackedProjection(
-            Stream("gate", HIDDEN, INTERMEDIATE, 2, "MUL1"), NUM_EXPERTS
+            Stream("gate", HIDDEN, INTERMEDIATE, k_gate, codebook), NUM_EXPERTS
         )
         self.up = PackedProjection(
-            Stream("up", HIDDEN, INTERMEDIATE, 2, "MUL1"), NUM_EXPERTS
+            Stream("up", HIDDEN, INTERMEDIATE, k_up, codebook), NUM_EXPERTS
         )
         self.down = PackedProjection(
-            Stream("down", INTERMEDIATE, HIDDEN, 3, "MUL1"), NUM_EXPERTS
+            Stream("down", INTERMEDIATE, HIDDEN, k_down, codebook), NUM_EXPERTS
         )
         flat_token = torch.arange(m, device=DEVICE).repeat_interleave(TOP_K)
         rank = torch.arange(TOP_K, device=DEVICE).repeat(m)
@@ -570,6 +584,8 @@ class FusedMoeStep:
         self.temp_intermediate_u = torch.empty_like(self.temp_intermediate_g)
 
     def __call__(self) -> None:
+        mcg = self.codebook == "MCG"
+        mul1 = self.codebook == "MUL1"
         self.output.zero_()
         self.ext.exl3_moe(
             self.hidden,
@@ -582,18 +598,16 @@ class FusedMoeStep:
             self.temp_intermediate_g,
             self.temp_intermediate_u,
             0,
-            2,
-            2,
-            3,
+            *self.plan,
             *self.gate.tables,
             *self.up.tables,
             *self.down.tables,
-            False,
-            True,
-            False,
-            True,
-            False,
-            True,
+            mcg,
+            mul1,
+            mcg,
+            mul1,
+            mcg,
+            mul1,
             10.0,
             self.num_active,
         )
@@ -606,6 +620,13 @@ class FusedMoeStep:
         )
 
 
+MOE_PLANS = (
+    ("single-223", "MUL1", (2, 2, 3)),
+    ("base-221", "3INST", (2, 2, 1)),
+    ("base-222", "3INST", (2, 2, 2)),
+)
+
+
 def bench_moe(
     ext: Any,
     payload: dict[str, Any],
@@ -613,40 +634,44 @@ def bench_moe(
     m_values: tuple[int, ...],
 ) -> None:
     sm_count = payload["gpu"]["sm_count"]
-    for m in m_values:
-        step = FusedMoeStep(ext, m)
-        step()
-        torch.cuda.synchronize()
-        us = time_cuda_us(step, args.warmup, args.iters)
-        groups = min(step.concurrency, step.num_active, 64)
-        group_size = min(sm_count // max(groups, 1), 32)
-        add_record(
-            payload,
-            args.output,
-            kernel="exl3_moe",
-            shape={
-                "M": m,
-                "H": HIDDEN,
-                "I": INTERMEDIATE,
-                "top_k": TOP_K,
-                "num_experts": NUM_EXPERTS,
-                "num_active": step.num_active,
-            },
-            plan="single-223",
-            codebook="MUL1",
-            variant="as-is-plus-output-zero",
-            us=us,
-            byte_count=step.weight_bytes(),
-            peak_gb_s=args.peak_gbps,
-            launch_cfg={
-                "concurrency": step.concurrency,
-                "groups": groups,
-                "group_size": group_size,
-                "K_runtime": [2, 2, 3],
-            },
-        )
-        del step
-        torch.cuda.empty_cache()
+    for plan_name, codebook, plan in MOE_PLANS:
+        for m in m_values:
+            step = FusedMoeStep(ext, m, plan, codebook)
+            step()
+            torch.cuda.synchronize()
+            us = time_cuda_us(step, args.warmup, args.iters)
+            groups = min(step.concurrency, step.num_active, 64)
+            group_size = min(sm_count // max(groups, 1), 32)
+            k_gate, k_up, k_down = plan
+            compile_time_k = k_gate if k_gate == k_up == k_down else 0
+            add_record(
+                payload,
+                args.output,
+                kernel="exl3_moe",
+                shape={
+                    "M": m,
+                    "H": HIDDEN,
+                    "I": INTERMEDIATE,
+                    "top_k": TOP_K,
+                    "num_experts": NUM_EXPERTS,
+                    "num_active": step.num_active,
+                },
+                plan=plan_name,
+                codebook=codebook,
+                variant="as-is-plus-output-zero",
+                us=us,
+                byte_count=step.weight_bytes(),
+                peak_gb_s=args.peak_gbps,
+                launch_cfg={
+                    "concurrency": step.concurrency,
+                    "groups": groups,
+                    "group_size": group_size,
+                    "K_plan": list(plan),
+                    "K_instance": compile_time_k,
+                },
+            )
+            del step
+            torch.cuda.empty_cache()
 
 
 def main() -> None:

@@ -347,6 +347,169 @@ def guard_tests(gate: Gate) -> None:
     )
 
 
+FUSED_EXPERTS = (0, 31, 64, 97, 130, 163, 196, 255)
+FUSED_TOP_K = 6
+ACT_LIMIT = 10.0
+
+
+def fused_moe_reference(
+    ext: Any,
+    x: torch.Tensor,
+    streams: dict[str, list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]],
+    flat_token: torch.Tensor,
+    flat_expert: torch.Tensor,
+    weight: float,
+) -> torch.Tensor:
+    """Slot-by-slot gemm chain with the kernel's SwiGLU-limit semantics:
+    min(silu(g), L) * clamp(u, -L, L)."""
+    hidden = x.shape[1]
+    reference = torch.zeros(x.shape[0], hidden, dtype=torch.float, device=DEVICE)
+    for slot in range(flat_token.numel()):
+        token = int(flat_token[slot])
+        expert = int(flat_expert[slot])
+        row = x[token : token + 1]
+
+        def chain(kind: str, inp: torch.Tensor) -> torch.Tensor:
+            trellis, suh, svh = streams[kind][expert]
+            out = torch.empty(1, svh.numel(), dtype=torch.half, device=DEVICE)
+            a_had = torch.empty_like(inp)
+            ext.exl3_gemm(inp, trellis, out, suh, a_had, svh, -1, False, False, 0)
+            return out
+
+        g = chain("w1", row).float()
+        u = chain("w3", row).float()
+        act = torch.clamp(torch.nn.functional.silu(g), max=ACT_LIMIT)
+        act = act * torch.clamp(u, -ACT_LIMIT, ACT_LIMIT)
+        d = chain("w2", act.half()).float()
+        reference[token] += d[0] * weight
+    return reference
+
+
+def fused_moe_tests(
+    gate: Gate,
+    ext: Any,
+    args: argparse.Namespace,
+    base_path: Path,
+    base_w2k: int,
+    a_hidden: torch.Tensor,
+) -> None:
+    """exl3_moe (fused FFN) vs the gemm chain on real base-pack experts."""
+    streams: dict[str, list] = {"w1": [], "w3": [], "w2": [], "w2k2": []}
+    for expert in FUSED_EXPERTS:
+        streams["w1"].append(load_stream(base_path, f"e{expert}.w1.k2"))
+        streams["w3"].append(load_stream(base_path, f"e{expert}.w3.k2"))
+        streams["w2"].append(load_stream(base_path, f"e{expert}.w2.k{base_w2k}"))
+        streams["w2k2"].append(load_stream(base_path, f"e{expert}.w2.k2"))
+
+    num_experts = len(FUSED_EXPERTS)
+    tokens = a_hidden.shape[0]
+    hidden = a_hidden.shape[1]
+    intermediate = streams["w1"][0][2].numel()
+
+    flat_token = torch.arange(tokens, device=DEVICE).repeat_interleave(FUSED_TOP_K)
+    rank = torch.arange(FUSED_TOP_K, device=DEVICE).repeat(tokens)
+    flat_expert = (flat_token * 5 + rank * 3).remainder(num_experts)
+    order = flat_expert.argsort()
+    token_sorted = flat_token[order].long().contiguous()
+    weight = 1.0 / FUSED_TOP_K
+    weight_sorted = torch.full(
+        (tokens * FUSED_TOP_K,), weight, dtype=torch.half, device=DEVICE
+    )
+    expert_count = torch.bincount(flat_expert, minlength=num_experts + 1)
+    num_active = int((expert_count[:-1] > 0).sum().item())
+
+    concurrency = int(ext.exl3_moe_max_concurrency(0))
+    temp_state_g = torch.empty(
+        concurrency, 128, hidden, dtype=torch.half, device=DEVICE
+    )
+    temp_state_u = torch.empty_like(temp_state_g)
+    temp_intermediate_g = torch.empty(
+        concurrency, 128, intermediate, dtype=torch.half, device=DEVICE
+    )
+    temp_intermediate_u = torch.empty_like(temp_intermediate_g)
+
+    for plan_name, down_kind, plan in (
+        (f"base-22{base_w2k} (runtime-K path)", "w2", (2, 2, base_w2k)),
+        ("base-222 (compile-K path)", "w2k2", (2, 2, 2)),
+    ):
+        tables = {}
+        for kind in ("w1", "w3", down_kind):
+            tables[kind] = tuple(
+                torch.tensor(
+                    [stream[part].data_ptr() for stream in streams[kind]],
+                    dtype=torch.int64,
+                    device=DEVICE,
+                )
+                for part in range(3)
+            )
+        output = torch.zeros(tokens, hidden, dtype=torch.float, device=DEVICE)
+
+        def run() -> None:
+            output.zero_()
+            ext.exl3_moe(
+                a_hidden,
+                output,
+                expert_count,
+                token_sorted,
+                weight_sorted,
+                temp_state_g,
+                temp_state_u,
+                temp_intermediate_g,
+                temp_intermediate_u,
+                0,
+                *plan,
+                *tables["w1"],
+                *tables["w3"],
+                *tables[down_kind],
+                False,
+                False,
+                False,
+                False,
+                False,
+                False,
+                ACT_LIMIT,
+                num_active,
+            )
+            torch.cuda.synchronize()
+
+        run()
+        first = output.clone()
+        reference = fused_moe_reference(
+            ext,
+            a_hidden,
+            {"w1": streams["w1"], "w3": streams["w3"], "w2": streams[down_kind]},
+            flat_token,
+            flat_expert,
+            weight,
+        )
+        rel = relative_rms(first, reference)
+        finite = bool(torch.isfinite(first).all())
+        gate.check(
+            f"fused exl3_moe cb0 {plan_name}: vs per-slot gemm chain",
+            "accumulation",
+            finite and rel <= args.accumulation_rel,
+            rel=rel,
+            limit=args.accumulation_rel,
+            finite=finite,
+            num_active=num_active,
+        )
+        run()
+        # The ticket scheduler assigns experts to groups dynamically, so the
+        # cross-expert fp32 accumulation order races between runs: repeats are
+        # NOT bit-exact by design (measured ~4e-8 rel). Serving replay loses
+        # bitwise determinism vs the fixed-order mgemm path — a named track-2.5
+        # integration concern.
+        repeat_rel = relative_rms(output, first)
+        gate.check(
+            f"fused exl3_moe cb0 {plan_name}: repeat band (ticket scheduler)",
+            "repeat-band",
+            repeat_rel <= 1e-6,
+            rel=repeat_rel,
+            limit=1e-6,
+            differing=int(torch.count_nonzero(first != output).item()),
+        )
+
+
 def run_dispatch_test(gate: Gate, path: str) -> None:
     result = subprocess.run(
         [sys.executable, path],
@@ -440,6 +603,8 @@ def main() -> None:
     )
     for name, a, stream, bits, codebook in streams:
         validate_stream(gate, ext, args, name, a, stream, bits, codebook)
+
+    fused_moe_tests(gate, ext, args, base_path, base_w2k, a_hidden)
 
     if not args.skip_dispatch_test:
         if Path(args.dispatch_test).is_file():

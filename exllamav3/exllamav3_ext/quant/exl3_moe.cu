@@ -21,16 +21,16 @@ std::set<void*> moe_kernel_attr_set[MAX_DEVICES] = {};
 
 fp_exl3_moe_kernel exl3_moe_kernel_instances[] =
 {
-    // [K][cb - 1][N_off]: K = 0 switches Kg/Ku/Kd at runtime, K > 0 = compile-time Kg = Ku = Kd
-    exl3_moe_kernel_k0_n128_cb1(), exl3_moe_kernel_k0_n256_cb1(), exl3_moe_kernel_k0_n128_cb2(), exl3_moe_kernel_k0_n256_cb2(),
-    exl3_moe_kernel_k1_n128_cb1(), exl3_moe_kernel_k1_n256_cb1(), exl3_moe_kernel_k1_n128_cb2(), exl3_moe_kernel_k1_n256_cb2(),
-    exl3_moe_kernel_k2_n128_cb1(), exl3_moe_kernel_k2_n256_cb1(), exl3_moe_kernel_k2_n128_cb2(), exl3_moe_kernel_k2_n256_cb2(),
-    exl3_moe_kernel_k3_n128_cb1(), exl3_moe_kernel_k3_n256_cb1(), exl3_moe_kernel_k3_n128_cb2(), exl3_moe_kernel_k3_n256_cb2(),
-    exl3_moe_kernel_k4_n128_cb1(), exl3_moe_kernel_k4_n256_cb1(), exl3_moe_kernel_k4_n128_cb2(), exl3_moe_kernel_k4_n256_cb2(),
-    exl3_moe_kernel_k5_n128_cb1(), exl3_moe_kernel_k5_n256_cb1(), exl3_moe_kernel_k5_n128_cb2(), exl3_moe_kernel_k5_n256_cb2(),
-    exl3_moe_kernel_k6_n128_cb1(), exl3_moe_kernel_k6_n256_cb1(), exl3_moe_kernel_k6_n128_cb2(), exl3_moe_kernel_k6_n256_cb2(),
-    exl3_moe_kernel_k7_n128_cb1(), exl3_moe_kernel_k7_n256_cb1(), exl3_moe_kernel_k7_n128_cb2(), exl3_moe_kernel_k7_n256_cb2(),
-    exl3_moe_kernel_k8_n128_cb1(), exl3_moe_kernel_k8_n256_cb1(), exl3_moe_kernel_k8_n128_cb2(), exl3_moe_kernel_k8_n256_cb2()
+    // [K][cb][N_off]: K = 0 switches Kg/Ku/Kd at runtime, K > 0 = compile-time Kg = Ku = Kd.
+    // cb rows: 0 = 3INST (the default codebook), 1 = MCG, 2 = MUL1
+    #define EXL3_MOE_TABLE_ROW(K) \
+        exl3_moe_kernel_k##K##_n128_cb0(), exl3_moe_kernel_k##K##_n256_cb0(), \
+        exl3_moe_kernel_k##K##_n128_cb1(), exl3_moe_kernel_k##K##_n256_cb1(), \
+        exl3_moe_kernel_k##K##_n128_cb2(), exl3_moe_kernel_k##K##_n256_cb2()
+    EXL3_MOE_TABLE_ROW(0), EXL3_MOE_TABLE_ROW(1), EXL3_MOE_TABLE_ROW(2),
+    EXL3_MOE_TABLE_ROW(3), EXL3_MOE_TABLE_ROW(4), EXL3_MOE_TABLE_ROW(5),
+    EXL3_MOE_TABLE_ROW(6), EXL3_MOE_TABLE_ROW(7), EXL3_MOE_TABLE_ROW(8)
+    #undef EXL3_MOE_TABLE_ROW
 };
 
 /*
@@ -181,8 +181,8 @@ void exl3_moe
     // TORCH_CHECK(!(down_mcg && down_mul1), "Specified both mcg and mul1 (down)");
     TORCH_CHECK(gate_mcg == up_mcg && up_mcg == down_mcg && gate_mul1 == up_mul1 && up_mul1 == down_mul1,
                 "MoE kernel: gate/up/down must share the same codebook");
-    TORCH_CHECK(gate_mcg != gate_mul1, "MoE kernel: Only mcg and mul1 codebooks are supported");
-    const int cb_idx = gate_mul1 ? 1 : 0;
+    TORCH_CHECK(!(gate_mcg && gate_mul1), "MoE kernel: Specified both mcg and mul1");
+    const int cb_idx = gate_mcg ? 1 : (gate_mul1 ? 2 : 0);
 
     // TORCH_CHECK(act_function == MOE_ACT_SILU, "MoE kernel: Only SiLU is currently supported");
 
@@ -223,7 +223,7 @@ void exl3_moe
 
     int N_off = 0;
     if (hidden_dim % 256 == 0 && intermediate_dim % 256 == 0) N_off = 1;
-    fp_exl3_moe_kernel kernel = exl3_moe_kernel_instances[4 * K + 2 * cb_idx + N_off];
+    fp_exl3_moe_kernel kernel = exl3_moe_kernel_instances[6 * K + 2 * cb_idx + N_off];
 
     if (moe_kernel_attr_set[device].find((void*) kernel) == moe_kernel_attr_set[device].end())
     {
