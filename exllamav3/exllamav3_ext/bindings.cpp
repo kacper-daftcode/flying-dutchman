@@ -31,6 +31,7 @@
 #include "quant/exl3_devctx.cuh"
 #include "quant/exl3_moe.cuh"
 #include "quant/exl3_moe_dual.cuh"
+#include "quant/exl3_decode_wave.cuh"
 
 #include "generator/strings.h"
 #include "generator/sampling_basic.cuh"
@@ -193,6 +194,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("exl3_moe_max_concurrency", &exl3_moe_max_concurrency, "exl3_moe_max_concurrency");
     m.def("exl3_moe", &exl3_moe, "exl3_moe");
     m.def("exl3_moe_dual", &exl3_moe_dual, "exl3_moe_dual");
+    m.def("exl3_decode_wave_dual", &exl3_decode_wave_dual, "exl3_decode_wave_dual");
 
     m.def("bighead_attn", &bighead_attn, "bighead_attn");
     m.def("bighead_attn_paged", &bighead_attn_paged, "bighead_attn_paged");

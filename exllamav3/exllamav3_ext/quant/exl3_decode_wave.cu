@@ -1,0 +1,436 @@
+#include <cuda_fp16.h>
+#include "exl3_decode_wave.cuh"
+
+#include <c10/cuda/CUDAGuard.h>
+#include <ATen/cuda/CUDAContext.h>
+#include "../util.h"
+#include "../util.cuh"
+#include "../ptx.cuh"
+#include "exl3_dq.cuh"
+#include "exl3_kernel_map.cuh"
+#include "hadamard_inner.cuh"
+#include "exl3_gemv_kernel.cuh"   // exl3_gemv_ns decode helpers
+#include "exl3_moe_common.cuh"
+
+// ---------------------------------------------------------------------------
+// Stage 1: input hadamard staging. Every up slot gets x transformed under its
+// own suh: a_had[slot] = in_had(x * suh[slot]).
+
+__global__ __launch_bounds__(512)
+static void decode_wave_stage_in_kernel
+(
+    const half* __restrict__ x,
+    const uintptr_t* __restrict__ suh_ptrs,
+    half* __restrict__ a_had,
+    const int n_slots,
+    const int size_k
+)
+{
+    const int chunks = size_k / 128;
+    const int total = n_slots * chunks;
+    const int warps_grid = gridDim.x * blockDim.x / 32;
+    int task = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    for (; task < total; task += warps_grid)
+    {
+        const int slot = task / chunks;
+        const int off = (task % chunks) * 128;
+        const half* suh = (const half*) suh_ptrs[slot];
+        had_hf_r_128_inner<true, false>
+        (
+            x + off,
+            a_had + (size_t) slot * size_k + off,
+            suh + off,
+            0.088388347648f
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stage 2/4: the wave GEMV. exl3_gemv_kernel's main loop (narrow config:
+// 16-warp k split, register prefetch ring, in-warp shuffle extraction, fp16
+// MMA folded to fp32) over a flat (slot, column-group) work queue, M = 1,
+// hadamard stages lifted out. Raw (pre-output-hadamard) C per slot.
+
+template <int bits, int cb>
+__global__ __launch_bounds__(512)
+static void decode_wave_gemv_kernel
+(
+    const uintptr_t* __restrict__ trellis_ptrs,
+    const half* __restrict__ a_had_base,
+    half* __restrict__ c_base,
+    const int slot_base,
+    const int n_slots,
+    const int size_k,
+    const int size_n
+)
+{
+    static_assert(bits == 2 || bits == 3, "decode wave: 2/3 bpw register extraction only");
+    constexpr int WK = 16;
+    constexpr int WNT = 2;
+    constexpr int PF = 4;
+    constexpr int FOLD = 4;
+    constexpr int THREADS = WK * 32;
+    constexpr int COLS = WNT * 16;
+    constexpr int TWORDS = 8 * bits;
+    constexpr int LOADS = bits == 2 ? WNT / 2 : WNT;
+    constexpr int LSTRIDE = bits == 3 ? 24 : 32;
+
+    const int warp = threadIdx.x / 32;
+    const int lane = threadIdx.x % 32;
+
+    const int ntiles = size_n / 16;
+    const int kslices = size_k / 16;
+    const int groups = size_n / COLS;
+    const int total_items = n_slots * groups;
+
+    const int chunk = CEIL_DIVIDE(kslices, WK);
+    const int ks0 = warp * chunk;
+    const int myn = max(0, min(chunk, kslices - ks0));
+
+    const size_t slice_stride = (size_t) ntiles * TWORDS;
+    const half2 hzero = __half2half2(__ushort_as_half(0));
+
+    const int r0_ok = lane < 4;
+
+    // Per-lane extraction constants (see exl3_gemv_kernel)
+    [[maybe_unused]] int x_src_a = 0, x_src_b = 0, x_s2 = 0;
+    if constexpr (bits == 2)
+    {
+        int i1 = lane >> 1;
+        x_src_b = i1;
+        x_src_a = (i1 + 15) & 15;
+    }
+    if constexpr (bits == 3)
+    {
+        int t_offset = lane << 3;
+        int b1 = (t_offset + 257) * 3;
+        int b2 = b1 + 21;
+        int i0 = (b1 - 16) / 32;
+        int i2 = (b2 - 1) / 32;
+        x_s2 = (i2 + 1) * 32 - b2;
+        x_src_a = i0 % 24;
+        x_src_b = i2 % 24;
+    }
+
+    __shared__ float sh_red[WK][COLS];
+
+    for (int item = blockIdx.x; item < total_items; item += gridDim.x)
+    {
+        const int slot_local = item / groups;
+        const int group = item % groups;
+        const int slot = slot_base + slot_local;
+
+        const uint32_t* B32 = (const uint32_t*) trellis_ptrs[slot];
+        const half2* A2 = (const half2*) (a_had_base + (size_t) slot_local * size_k);
+
+        const uint32_t* bp = B32 + (size_t) ks0 * slice_stride + group * WNT * TWORDS + lane;
+
+        auto ld_b = [&] (int i, int l) -> uint32_t
+        {
+            if constexpr (bits == 3)
+                return lane < 24 ? __ldcs(bp + (size_t) i * slice_stride + l * LSTRIDE) : 0;
+            else
+                return __ldcs(bp + (size_t) i * slice_stride + l * LSTRIDE);
+        };
+
+        uint32_t pf[PF][LOADS];
+        #pragma unroll
+        for (int d = 0; d < PF; ++d)
+            if (d < myn)
+                #pragma unroll
+                for (int l = 0; l < LOADS; ++l)
+                    pf[d][l] = ld_b(d, l);
+
+        FragC_h ch[WNT][2] = {};
+        float2 acc0[WNT][2] = {};
+
+        for (int ib = 0; ib < myn; ib += PF)
+        {
+        #pragma unroll
+        for (int d = 0; d < PF; ++d)
+        {
+            const int i = ib + d;
+            if (i >= myn) break;
+
+            uint32_t bw[LOADS];
+            #pragma unroll
+            for (int l = 0; l < LOADS; ++l)
+                bw[l] = pf[d][l];
+
+            if (i + PF < myn)
+            {
+                #pragma unroll
+                for (int l = 0; l < LOADS; ++l)
+                    pf[d][l] = ld_b(i + PF, l);
+            }
+
+            const size_t a_col = (size_t) (ks0 + i) * 8 + (lane & 3);
+            FragB a01, a23;
+            a01[0] = r0_ok ? A2[a_col] : hzero;
+            a23[0] = r0_ok ? A2[a_col + 4] : hzero;
+            a01[1] = hzero;
+            a23[1] = hzero;
+
+            #pragma unroll
+            for (int t = 0; t < WNT; ++t)
+            {
+                FragB f0, f1;
+                if constexpr (bits == 2)
+                {
+                    const uint32_t w = bw[t >> 1];
+                    const int base = (t & 1) << 4;
+                    uint32_t bwv = __shfl_sync(0xffffffffu, w, base + x_src_b);
+                    uint32_t awv = __shfl_sync(0xffffffffu, w, base + x_src_a);
+                    exl3_gemv_ns::dq8_regs_2bits<cb>(awv, bwv, lane << 3, f0, f1);
+                }
+                else
+                {
+                    uint32_t awv = __shfl_sync(0xffffffffu, bw[t], x_src_a);
+                    uint32_t bwv = __shfl_sync(0xffffffffu, bw[t], x_src_b);
+                    exl3_gemv_ns::dq8_regs_3bits<cb>(awv, bwv, x_s2, f0, f1);
+                }
+
+                exl3_gemv_ns::mma_ab_h(a01, a23, f0, ch[t][0]);
+                exl3_gemv_ns::mma_ab_h(a01, a23, f1, ch[t][1]);
+            }
+
+            if ((d + 1) % FOLD == 0 || i + 1 == myn)
+            {
+                #pragma unroll
+                for (int t = 0; t < WNT; ++t)
+                    #pragma unroll
+                    for (int f = 0; f < 2; ++f)
+                    {
+                        acc0[t][f].x += __low2float(ch[t][f][0]);
+                        acc0[t][f].y += __high2float(ch[t][f][0]);
+                        ch[t][f][0] = hzero;
+                    }
+            }
+        }
+        }
+
+        // Cross-warp reduction over k splits (row 0 only, M = 1)
+        {
+            const int c0 = 2 * (lane & 3);
+            if (lane < 4)
+            {
+                #pragma unroll
+                for (int t = 0; t < WNT; ++t)
+                    #pragma unroll
+                    for (int f = 0; f < 2; ++f)
+                    {
+                        const int col = t * 16 + f * 8 + c0;
+                        sh_red[warp][col + 0] = acc0[t][f].x;
+                        sh_red[warp][col + 1] = acc0[t][f].y;
+                    }
+            }
+        }
+        __syncthreads();
+
+        half* c_out = c_base + (size_t) slot_local * size_n + group * COLS;
+        for (int c = threadIdx.x; c < COLS; c += THREADS)
+        {
+            float sum = 0.0f;
+            #pragma unroll
+            for (int j = 0; j < WK; ++j)
+                sum += sh_red[j][c];
+            c_out[c] = __float2half_rn(sum);
+        }
+        __syncthreads();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stage 3: per-expert output hadamard + stream sum + activation + down-input
+// staging, one warp task per (expert, 128-chunk of I). Wraps the dual guad op.
+
+__global__ __launch_bounds__(512)
+static void decode_wave_act_stage_kernel
+(
+    const half* __restrict__ c_up_raw,      // (4*NA, I): [gb, ub, gd, ud]
+    half* __restrict__ d_in,                // (2*NA, I): [db, dd]
+    const uintptr_t* __restrict__ up_svh_ptrs,
+    const uintptr_t* __restrict__ down_suh_ptrs,
+    const int num_active,
+    const int size_i,
+    const float act_limit
+)
+{
+    const int chunks = size_i / 128;
+    const int total = num_active * chunks;
+    const int warps_grid = gridDim.x * blockDim.x / 32;
+    int task = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    for (; task < total; task += warps_grid)
+    {
+        const int e = task / chunks;
+        const int off = (task % chunks) * 128;
+        const size_t row = (size_t) size_i;
+        had_hf_r_128_guad_dual_inner
+        (
+            c_up_raw + (0 * num_active + e) * row + off,
+            c_up_raw + (1 * num_active + e) * row + off,
+            c_up_raw + (2 * num_active + e) * row + off,
+            c_up_raw + (3 * num_active + e) * row + off,
+            d_in + (0 * num_active + e) * row + off,
+            d_in + (1 * num_active + e) * row + off,
+            ((const half*) up_svh_ptrs[0 * num_active + e]) + off,
+            ((const half*) up_svh_ptrs[1 * num_active + e]) + off,
+            ((const half*) up_svh_ptrs[2 * num_active + e]) + off,
+            ((const half*) up_svh_ptrs[3 * num_active + e]) + off,
+            ((const half*) down_suh_ptrs[0 * num_active + e]) + off,
+            ((const half*) down_suh_ptrs[1 * num_active + e]) + off,
+            0.088388347648f,
+            act_limit,
+            MOE_ACT_SILU
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Stage 5: per-expert down output hadamard + routing weight + atomic scatter,
+// both streams in one pass.
+
+__global__ __launch_bounds__(512)
+static void decode_wave_out_kernel
+(
+    const half* __restrict__ c_down_raw,    // (2*NA, H): [db, dd]
+    float* __restrict__ output_state,       // (1, H)
+    const uintptr_t* __restrict__ down_svh_ptrs,
+    const half* __restrict__ weights,
+    const int num_active,
+    const int size_h
+)
+{
+    const int chunks = size_h / 128;
+    const int total = num_active * chunks;
+    const int warps_grid = gridDim.x * blockDim.x / 32;
+    int task = blockIdx.x * (blockDim.x / 32) + threadIdx.x / 32;
+    for (; task < total; task += warps_grid)
+    {
+        const int e = task / chunks;
+        const int off = (task % chunks) * 128;
+        const size_t row = (size_t) size_h;
+        had_hf_r_128_d_dual_inner
+        (
+            c_down_raw + (0 * num_active + e) * row + off,
+            c_down_raw + (1 * num_active + e) * row + off,
+            output_state + off,
+            ((const half*) down_svh_ptrs[0 * num_active + e]) + off,
+            ((const half*) down_svh_ptrs[1 * num_active + e]) + off,
+            0.088388347648f * __half2float(weights[e])
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+void exl3_decode_wave_dual
+(
+    const at::Tensor& hidden_state,
+    const at::Tensor& output_state,
+    const at::Tensor& weights,
+
+    const at::Tensor& up_trellis_ptrs,
+    const at::Tensor& up_suh_ptrs,
+    const at::Tensor& up_svh_ptrs,
+    const at::Tensor& down_trellis_ptrs,
+    const at::Tensor& down_suh_ptrs,
+    const at::Tensor& down_svh_ptrs,
+
+    const at::Tensor& a_had,
+    const at::Tensor& c_up_raw,
+    const at::Tensor& d_in,
+    const at::Tensor& c_down_raw,
+
+    const float act_limit,
+    const int num_active
+)
+{
+    const at::cuda::OptionalCUDAGuard device_guard(hidden_state.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
+
+    if (num_active == 0) return;
+
+    TORCH_CHECK_DTYPE(hidden_state, kHalf);
+    TORCH_CHECK_DIM(hidden_state, 2);
+    TORCH_CHECK(hidden_state.size(0) == 1, "decode wave v0 is M = 1 only");
+    const int size_h = (int) hidden_state.size(1);
+    TORCH_CHECK_DTYPE(output_state, kFloat);
+    TORCH_CHECK_DTYPE(weights, kHalf);
+    TORCH_CHECK(weights.size(0) >= num_active, "weights too short");
+
+    TORCH_CHECK_DTYPE(a_had, kHalf);
+    TORCH_CHECK_DIM(a_had, 2);
+    TORCH_CHECK(a_had.size(0) == 4 * num_active, "a_had must be (4*num_active, H)");
+    TORCH_CHECK(a_had.size(1) == size_h, "a_had width");
+    TORCH_CHECK_DTYPE(c_up_raw, kHalf);
+    const int size_i = (int) c_up_raw.size(1);
+    TORCH_CHECK(c_up_raw.size(0) == 4 * num_active, "c_up_raw must be (4*num_active, I)");
+    TORCH_CHECK(d_in.size(0) == 2 * num_active && d_in.size(1) == size_i, "d_in shape");
+    TORCH_CHECK(c_down_raw.size(0) == 2 * num_active && c_down_raw.size(1) == size_h, "c_down_raw shape");
+    TORCH_CHECK(up_trellis_ptrs.size(0) == 4 * num_active, "up tables must be slot-major (4*num_active)");
+    TORCH_CHECK(down_trellis_ptrs.size(0) == 2 * num_active, "down tables must be slot-major (2*num_active)");
+
+    const half* x = (const half*) hidden_state.data_ptr();
+    float* out = (float*) output_state.data_ptr();
+    const half* w = (const half*) weights.data_ptr();
+    const uintptr_t* up_tr = (const uintptr_t*) up_trellis_ptrs.data_ptr();
+    const uintptr_t* up_suh = (const uintptr_t*) up_suh_ptrs.data_ptr();
+    const uintptr_t* up_svh = (const uintptr_t*) up_svh_ptrs.data_ptr();
+    const uintptr_t* dn_tr = (const uintptr_t*) down_trellis_ptrs.data_ptr();
+    const uintptr_t* dn_suh = (const uintptr_t*) down_suh_ptrs.data_ptr();
+    const uintptr_t* dn_svh = (const uintptr_t*) down_svh_ptrs.data_ptr();
+    half* a_had_p = (half*) a_had.data_ptr();
+    half* c_up_p = (half*) c_up_raw.data_ptr();
+    half* d_in_p = (half*) d_in.data_ptr();
+    half* c_dn_p = (half*) c_down_raw.data_ptr();
+
+    const int na = num_active;
+
+    // 1: input staging, 4*na slots
+    {
+        const int tasks = 4 * na * (size_h / 128);
+        const int blocks = CEIL_DIVIDE(tasks, 16);
+        decode_wave_stage_in_kernel<<<blocks, 512, 0, stream>>>
+            (x, up_suh, a_had_p, 4 * na, size_h);
+    }
+
+    // 2: up wave — cb0 slots [0, 2na), cb2 slots [2na, 4na)
+    {
+        const int groups = size_i / 32;
+        decode_wave_gemv_kernel<2, 0><<<2 * na * groups, 512, 0, stream>>>
+            (up_tr, a_had_p, c_up_p, 0, 2 * na, size_h, size_i);
+        decode_wave_gemv_kernel<2, 2><<<2 * na * groups, 512, 0, stream>>>
+            (up_tr, a_had_p + (size_t) 2 * na * size_h, c_up_p + (size_t) 2 * na * size_i,
+             2 * na, 2 * na, size_h, size_i);
+    }
+
+    // 3: activation + down staging
+    {
+        const int tasks = na * (size_i / 128);
+        const int blocks = CEIL_DIVIDE(tasks, 16);
+        decode_wave_act_stage_kernel<<<blocks, 512, 0, stream>>>
+            (c_up_p, d_in_p, up_svh, dn_suh, na, size_i, act_limit);
+    }
+
+    // 4: down wave — base (K2 stand-in, cb0) slots [0, na), delta (K3 cb2) [na, 2na)
+    {
+        const int groups = size_h / 32;
+        decode_wave_gemv_kernel<2, 0><<<na * groups, 512, 0, stream>>>
+            (dn_tr, d_in_p, c_dn_p, 0, na, size_i, size_h);
+        decode_wave_gemv_kernel<3, 2><<<na * groups, 512, 0, stream>>>
+            (dn_tr, d_in_p + (size_t) na * size_i, c_dn_p + (size_t) na * size_h,
+             na, na, size_i, size_h);
+    }
+
+    // 5: output hadamard + weighted atomic scatter
+    {
+        const int tasks = na * (size_h / 128);
+        const int blocks = CEIL_DIVIDE(tasks, 16);
+        const int smem = 16 * 128 * sizeof(float);
+        decode_wave_out_kernel<<<blocks, 512, smem, stream>>>
+            (c_dn_p, out, dn_svh, w, na, size_h);
+    }
+
+    cuda_check(cudaPeekAtLastError());
+}
