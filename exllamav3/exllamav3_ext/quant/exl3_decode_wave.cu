@@ -51,8 +51,14 @@ static void decode_wave_stage_in_kernel
 // MMA folded to fp32) over a flat (slot, column-group) work queue, M = 1,
 // hadamard stages lifted out. Raw (pre-output-hadamard) C per slot.
 
-template <int bits, int cb>
-__global__ __launch_bounds__(512)
+template <
+    int bits,
+    int cb,
+    int FIXED_K = 0,
+    int FIXED_N = 0,
+    int FIXED_SLOTS = 0,
+    int FIXED_SLOT_BASE = -1>
+__global__ __launch_bounds__(512, 2)
 static void decode_wave_gemv_kernel
 (
     const uintptr_t* __restrict__ trellis_ptrs,
@@ -67,8 +73,12 @@ static void decode_wave_gemv_kernel
     static_assert(bits == 1 || bits == 2 || bits == 3,
                   "decode wave: 1/2/3 bpw register extraction only");
     constexpr int WK = 16;
-    constexpr int WNT = bits == 1 ? 4 : 2;   // 1 bpw: 8 words per tile, 4 tiles per warp load
-    constexpr int PF = 4;
+    // K2-3INST benefits from reusing A across a wider 64-column tile once the
+    // canonical DS4 loop is fully specialized; other classes keep 32/64.
+    constexpr int WNT = bits == 1 ? 4 : (bits == 2 && cb == 0 ? 4 : 2);
+    // Lower code/register footprint wins for K1 and MUL1-K2 in true-cold
+    // serving; K2-3INST and K3 retain the deeper latency-hiding ring.
+    constexpr int PF = bits == 2 && cb == 2 ? 1 : (bits == 1 ? 1 : 4);
     constexpr int FOLD = 4;
     constexpr int THREADS = WK * 32;
     constexpr int COLS = WNT * 16;
@@ -79,10 +89,13 @@ static void decode_wave_gemv_kernel
     const int warp = threadIdx.x / 32;
     const int lane = threadIdx.x % 32;
 
-    const int ntiles = size_n / 16;
-    const int kslices = size_k / 16;
-    const int groups = size_n / COLS;
-    const int total_items = n_slots * groups;
+    const int kdim = FIXED_K ? FIXED_K : size_k;
+    const int ndim = FIXED_N ? FIXED_N : size_n;
+    const int ntiles = ndim / 16;
+    const int kslices = kdim / 16;
+    const int groups = ndim / COLS;
+    const int slots = FIXED_SLOTS ? FIXED_SLOTS : n_slots;
+    const int total_items = slots * groups;
 
     const int chunk = CEIL_DIVIDE(kslices, WK);
     const int ks0 = warp * chunk;
@@ -121,14 +134,18 @@ static void decode_wave_gemv_kernel
 
     __shared__ float sh_red[WK][COLS];
 
-    for (int item = blockIdx.x; item < total_items; item += gridDim.x)
+    const int first_item = blockIdx.x;
+    const int item_limit = FIXED_SLOTS ? first_item + 1 : total_items;
+    const int item_stride = FIXED_SLOTS ? 1 : gridDim.x;
+    for (int item = first_item; item < item_limit; item += item_stride)
     {
         const int slot_local = item / groups;
         const int group = item % groups;
-        const int slot = slot_base + slot_local;
+        const int slot =
+            (FIXED_SLOT_BASE >= 0 ? FIXED_SLOT_BASE : slot_base) + slot_local;
 
         const uint32_t* B32 = (const uint32_t*) trellis_ptrs[slot];
-        const half2* A2 = (const half2*) (a_had_base + (size_t) slot_local * size_k);
+        const half2* A2 = (const half2*) (a_had_base + (size_t) slot_local * kdim);
 
         const uint32_t* bp = B32 + (size_t) ks0 * slice_stride + group * WNT * TWORDS + lane;
 
@@ -151,6 +168,7 @@ static void decode_wave_gemv_kernel
         FragC_h ch[WNT][2] = {};
         float2 acc0[WNT][2] = {};
 
+        #pragma unroll
         for (int ib = 0; ib < myn; ib += PF)
         {
         #pragma unroll
@@ -210,7 +228,9 @@ static void decode_wave_gemv_kernel
                 exl3_gemv_ns::mma_ab_h(a01, a23, f1, ch[t][1]);
             }
 
-            if ((d + 1) % FOLD == 0 || i + 1 == myn)
+            // PF is class-specific, while fp16-to-fp32 folding must retain
+            // the same four-slice cadence for parity.
+            if ((i + 1) % FOLD == 0 || i + 1 == myn)
             {
                 #pragma unroll
                 for (int t = 0; t < WNT; ++t)
@@ -243,7 +263,7 @@ static void decode_wave_gemv_kernel
         }
         __syncthreads();
 
-        half* c_out = c_base + (size_t) slot_local * size_n + group * COLS;
+        half* c_out = c_base + (size_t) slot_local * ndim + group * COLS;
         for (int c = threadIdx.x; c < COLS; c += THREADS)
         {
             float sum = 0.0f;
@@ -252,7 +272,7 @@ static void decode_wave_gemv_kernel
                 sum += sh_red[j][c];
             c_out[c] = __float2half_rn(sum);
         }
-        __syncthreads();
+        if constexpr (!FIXED_SLOTS) __syncthreads();
     }
 }
 
@@ -402,6 +422,7 @@ void exl3_decode_wave_dual
     half* c_dn_p = (half*) c_down_raw.data_ptr();
 
     const int na = num_active;
+    const bool fixed_shape = na == 6 && size_h == 4096 && size_i == 2048;
 
     // The cb0 and cb2 sub-waves are independent: run cb2 on a side stream,
     // fenced by events, so the two classes overlap inside each wave
@@ -418,8 +439,8 @@ void exl3_decode_wave_dual
     // 1: input staging, 4*na slots
     {
         const int tasks = 4 * na * (size_h / 128);
-        const int blocks = CEIL_DIVIDE(tasks, 16);
-        decode_wave_stage_in_kernel<<<blocks, 512, 0, stream>>>
+        const int blocks = CEIL_DIVIDE(tasks, 4);
+        decode_wave_stage_in_kernel<<<blocks, 128, 0, stream>>>
             (x, up_suh, a_had_p, 4 * na, size_h);
     }
     cudaEventRecord(ev_fork, stream);
@@ -427,12 +448,24 @@ void exl3_decode_wave_dual
 
     // 2: up wave — cb0 slots [0, 2na) on the main stream, cb2 [2na, 4na) on the side
     {
-        const int groups = size_i / 32;
-        decode_wave_gemv_kernel<2, 0><<<2 * na * groups, 512, 0, stream>>>
-            (up_tr, a_had_p, c_up_p, 0, 2 * na, size_h, size_i);
-        decode_wave_gemv_kernel<2, 2><<<2 * na * groups, 512, 0, side.stream()>>>
-            (up_tr, a_had_p + (size_t) 2 * na * size_h, c_up_p + (size_t) 2 * na * size_i,
-             2 * na, 2 * na, size_h, size_i);
+        const int blocks_cb0 = 2 * na * (size_i / 64);
+        const int blocks_cb2 = 2 * na * (size_i / 32);
+        if (fixed_shape)
+        {
+            decode_wave_gemv_kernel<2, 0, 4096, 2048, 12, 0><<<blocks_cb0, 512, 0, stream>>>
+                (up_tr, a_had_p, c_up_p, 0, 2 * na, size_h, size_i);
+            decode_wave_gemv_kernel<2, 2, 4096, 2048, 12, 12><<<blocks_cb2, 512, 0, side.stream()>>>
+                (up_tr, a_had_p + (size_t) 2 * na * size_h, c_up_p + (size_t) 2 * na * size_i,
+                 2 * na, 2 * na, size_h, size_i);
+        }
+        else
+        {
+            decode_wave_gemv_kernel<2, 0><<<blocks_cb0, 512, 0, stream>>>
+                (up_tr, a_had_p, c_up_p, 0, 2 * na, size_h, size_i);
+            decode_wave_gemv_kernel<2, 2><<<blocks_cb2, 512, 0, side.stream()>>>
+                (up_tr, a_had_p + (size_t) 2 * na * size_h, c_up_p + (size_t) 2 * na * size_i,
+                 2 * na, 2 * na, size_h, size_i);
+        }
     }
     cudaEventRecord(ev_join_up, side.stream());
     cudaStreamWaitEvent(stream, ev_join_up, 0);
@@ -440,8 +473,8 @@ void exl3_decode_wave_dual
     // 3: activation + down staging
     {
         const int tasks = na * (size_i / 128);
-        const int blocks = CEIL_DIVIDE(tasks, 16);
-        decode_wave_act_stage_kernel<<<blocks, 512, 0, stream>>>
+        const int blocks = CEIL_DIVIDE(tasks, 4);
+        decode_wave_act_stage_kernel<<<blocks, 128, 0, stream>>>
             (c_up_p, d_in_p, up_svh, dn_suh, na, size_i, act_limit);
     }
     cudaEventRecord(ev_act, stream);
@@ -450,11 +483,24 @@ void exl3_decode_wave_dual
     // 4: down wave — base K1 cb0 slots [0, na) (main), delta K3 cb2 [na, 2na) (side).
     // The 1 bpw instance packs 4 tiles per warp load, so its column groups are 64 wide
     {
-        decode_wave_gemv_kernel<1, 0><<<na * (size_h / 64), 512, 0, stream>>>
-            (dn_tr, d_in_p, c_dn_p, 0, na, size_i, size_h);
-        decode_wave_gemv_kernel<3, 2><<<na * (size_h / 32), 512, 0, side.stream()>>>
-            (dn_tr, d_in_p + (size_t) na * size_i, c_dn_p + (size_t) na * size_h,
-             na, na, size_i, size_h);
+        const int blocks_base = na * (size_h / 64);
+        const int blocks_delta = na * (size_h / 32);
+        if (fixed_shape)
+        {
+            decode_wave_gemv_kernel<1, 0, 2048, 4096, 6, 0><<<blocks_base, 512, 0, stream>>>
+                (dn_tr, d_in_p, c_dn_p, 0, na, size_i, size_h);
+            decode_wave_gemv_kernel<3, 2, 2048, 4096, 6, 6><<<blocks_delta, 512, 0, side.stream()>>>
+                (dn_tr, d_in_p + (size_t) na * size_i, c_dn_p + (size_t) na * size_h,
+                 na, na, size_i, size_h);
+        }
+        else
+        {
+            decode_wave_gemv_kernel<1, 0><<<blocks_base, 512, 0, stream>>>
+                (dn_tr, d_in_p, c_dn_p, 0, na, size_i, size_h);
+            decode_wave_gemv_kernel<3, 2><<<blocks_delta, 512, 0, side.stream()>>>
+                (dn_tr, d_in_p + (size_t) na * size_i, c_dn_p + (size_t) na * size_h,
+                 na, na, size_i, size_h);
+        }
     }
     cudaEventRecord(ev_join_dn, side.stream());
     cudaStreamWaitEvent(stream, ev_join_dn, 0);
@@ -462,9 +508,9 @@ void exl3_decode_wave_dual
     // 5: output hadamard + weighted atomic scatter
     {
         const int tasks = na * (size_h / 128);
-        const int blocks = CEIL_DIVIDE(tasks, 16);
-        const int smem = 16 * 128 * sizeof(float);
-        decode_wave_out_kernel<<<blocks, 512, smem, stream>>>
+        const int blocks = CEIL_DIVIDE(tasks, 4);
+        const int smem = 4 * 128 * sizeof(float);
+        decode_wave_out_kernel<<<blocks, 128, smem, stream>>>
             (c_dn_p, out, dn_svh, w, na, size_h);
     }
 
