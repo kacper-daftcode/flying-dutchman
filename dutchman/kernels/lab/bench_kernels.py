@@ -627,6 +627,132 @@ MOE_PLANS = (
 )
 
 
+class DualMoeStep:
+    """exl3_moe_dual serving pair: base (2,2,1) 3INST + delta (2,2,3) MUL1.
+
+    full_promotion=True measures the worst case (every expert carries the
+    delta stream); False measures the base-only path through the dual
+    kernel (compile-time-K single plan, delta tables all null).
+    """
+
+    def __init__(self, ext: Any, m: int, full_promotion: bool) -> None:
+        self.ext = ext
+        self.m = m
+        self.full_promotion = full_promotion
+        self.base = {
+            "gate": PackedProjection(
+                Stream("gate", HIDDEN, INTERMEDIATE, 2, "3INST"), NUM_EXPERTS
+            ),
+            "up": PackedProjection(
+                Stream("up", HIDDEN, INTERMEDIATE, 2, "3INST"), NUM_EXPERTS
+            ),
+            "down": PackedProjection(
+                Stream("down", INTERMEDIATE, HIDDEN, 1, "3INST"), NUM_EXPERTS
+            ),
+        }
+        self.delta = {
+            "gate": PackedProjection(
+                Stream("gate", HIDDEN, INTERMEDIATE, 2, "MUL1"), NUM_EXPERTS
+            ),
+            "up": PackedProjection(
+                Stream("up", HIDDEN, INTERMEDIATE, 2, "MUL1"), NUM_EXPERTS
+            ),
+            "down": PackedProjection(
+                Stream("down", INTERMEDIATE, HIDDEN, 3, "MUL1"), NUM_EXPERTS
+            ),
+        }
+        if not full_promotion:
+            null_table = torch.zeros(
+                NUM_EXPERTS, dtype=torch.int64, device=DEVICE
+            )
+            self.delta_tables = tuple(null_table for _ in range(9))
+        else:
+            self.delta_tables = tuple(
+                table
+                for name in ("gate", "up", "down")
+                for table in self.delta[name].tables
+            )
+        self.base_tables = tuple(
+            table
+            for name in ("gate", "up", "down")
+            for table in self.base[name].tables
+        )
+        flat_token = torch.arange(m, device=DEVICE).repeat_interleave(TOP_K)
+        rank = torch.arange(TOP_K, device=DEVICE).repeat(m)
+        flat_expert = (flat_token * 17 + rank * 37).remainder(NUM_EXPERTS)
+        order = flat_expert.argsort()
+        self.token_sorted = flat_token[order].long().contiguous()
+        self.weight_sorted = torch.full(
+            (m * TOP_K,), 1.0 / TOP_K, dtype=torch.half, device=DEVICE
+        )
+        self.expert_count = torch.bincount(
+            flat_expert, minlength=NUM_EXPERTS + 1
+        )
+        counts = self.expert_count[:-1]
+        self.num_active = int((counts > 0).sum().item())
+        if int(counts.max().item()) > 128:
+            raise ValueError("expert load exceeds fused limit 128")
+        self.concurrency = int(ext.exl3_moe_max_concurrency(0))
+        self.hidden = (torch.randn(m, HIDDEN, device=DEVICE) * 0.05).half()
+        self.output = torch.zeros(m, HIDDEN, device=DEVICE, dtype=torch.float)
+        self.temp_state = tuple(
+            torch.empty(
+                self.concurrency, 128, HIDDEN, dtype=torch.half, device=DEVICE
+            )
+            for _ in range(4)
+        )
+        self.temp_intermediate = tuple(
+            torch.empty(
+                self.concurrency,
+                128,
+                INTERMEDIATE,
+                dtype=torch.half,
+                device=DEVICE,
+            )
+            for _ in range(4)
+        )
+
+    def __call__(self) -> None:
+        self.output.zero_()
+        self.ext.exl3_moe_dual(
+            self.hidden,
+            self.output,
+            self.expert_count,
+            self.token_sorted,
+            self.weight_sorted,
+            *self.temp_state,
+            *self.temp_intermediate,
+            0,
+            2,
+            2,
+            1,
+            2,
+            2,
+            3,
+            *self.base_tables,
+            *self.delta_tables,
+            False,
+            False,
+            False,
+            True,
+            10.0,
+            self.num_active,
+        )
+
+    def weight_bytes(self) -> int:
+        assignments = self.m * TOP_K
+        total = sum(
+            packed.weight_bytes(assignments)
+            for packed in self.base.values()
+        )
+        if self.full_promotion:
+            total += sum(
+                packed.weight_bytes(assignments)
+                for packed in self.delta.values()
+            )
+        return total
+
+
 def bench_moe(
     ext: Any,
     payload: dict[str, Any],
@@ -668,6 +794,45 @@ def bench_moe(
                     "group_size": group_size,
                     "K_plan": list(plan),
                     "K_instance": compile_time_k,
+                },
+            )
+            del step
+            torch.cuda.empty_cache()
+
+    for variant, full_promotion in (
+        ("dual-full-promotion", True),
+        ("dual-base-only", False),
+    ):
+        for m in m_values:
+            step = DualMoeStep(ext, m, full_promotion)
+            step()
+            torch.cuda.synchronize()
+            us = time_cuda_us(step, args.warmup, args.iters)
+            groups = min(step.concurrency, step.num_active, 64)
+            group_size = min(sm_count // max(groups, 1), 32)
+            add_record(
+                payload,
+                args.output,
+                kernel="exl3_moe_dual",
+                shape={
+                    "M": m,
+                    "H": HIDDEN,
+                    "I": INTERMEDIATE,
+                    "top_k": TOP_K,
+                    "num_experts": NUM_EXPERTS,
+                    "num_active": step.num_active,
+                },
+                plan="b221cb0+d223cb2",
+                codebook="3INST+MUL1",
+                variant=variant,
+                us=us,
+                byte_count=step.weight_bytes(),
+                peak_gb_s=args.peak_gbps,
+                launch_cfg={
+                    "concurrency": step.concurrency,
+                    "groups": groups,
+                    "group_size": group_size,
+                    "K_instance": [2, 2, 1, 2, 2, 3],
                 },
             )
             del step

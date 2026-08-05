@@ -510,6 +510,169 @@ def fused_moe_tests(
         )
 
 
+def dual_moe_tests(
+    gate: Gate,
+    ext: Any,
+    args: argparse.Namespace,
+    base_path: Path,
+    delta_path: Path,
+    manifest: dict,
+    a_hidden: torch.Tensor,
+) -> None:
+    """exl3_moe_dual (base+delta pre-activation sum) vs the chain on real
+    0731 packs, with mixed promotion: even experts carry the delta stream,
+    odd experts have null delta entries and must match single-plan."""
+    dk13 = int(manifest.get("kd13", manifest.get("kd")))
+    dk2 = int(manifest.get("kd2", manifest.get("kd")))
+    base_w2k = int(manifest.get("base_w2k", 2))
+    if (base_w2k, dk13, dk2) != (1, 2, 3):
+        gate.check(
+            "dual exl3_moe: serving plan pair",
+            "real-pack",
+            False,
+            error=f"pack plans (2,2,{base_w2k})+({dk13},{dk13},{dk2}) have no "
+            "compiled dual instance",
+        )
+        return
+
+    base_streams: dict[str, list] = {"w1": [], "w3": [], "w2": []}
+    delta_streams: dict[str, list] = {"w1": [], "w3": [], "w2": []}
+    for expert in FUSED_EXPERTS:
+        base_streams["w1"].append(load_stream(base_path, f"e{expert}.w1.k2"))
+        base_streams["w3"].append(load_stream(base_path, f"e{expert}.w3.k2"))
+        base_streams["w2"].append(load_stream(base_path, f"e{expert}.w2.k1"))
+        delta_streams["w1"].append(load_stream(delta_path, f"e{expert}.w1.dk2"))
+        delta_streams["w3"].append(load_stream(delta_path, f"e{expert}.w3.dk2"))
+        delta_streams["w2"].append(load_stream(delta_path, f"e{expert}.w2.dk3"))
+
+    num_experts = len(FUSED_EXPERTS)
+    promoted = [index % 2 == 0 for index in range(num_experts)]
+    tokens = a_hidden.shape[0]
+    hidden = a_hidden.shape[1]
+    intermediate = base_streams["w1"][0][2].numel()
+
+    flat_token = torch.arange(tokens, device=DEVICE).repeat_interleave(FUSED_TOP_K)
+    rank = torch.arange(FUSED_TOP_K, device=DEVICE).repeat(tokens)
+    flat_expert = (flat_token * 5 + rank * 3).remainder(num_experts)
+    order = flat_expert.argsort()
+    token_sorted = flat_token[order].long().contiguous()
+    weight = 1.0 / FUSED_TOP_K
+    weight_sorted = torch.full(
+        (tokens * FUSED_TOP_K,), weight, dtype=torch.half, device=DEVICE
+    )
+    expert_count = torch.bincount(flat_expert, minlength=num_experts + 1)
+    num_active = int((expert_count[:-1] > 0).sum().item())
+
+    def tables(streams: dict[str, list], masked: bool):
+        result = []
+        for kind in ("w1", "w3", "w2"):
+            for part in range(3):
+                values = [
+                    0
+                    if masked and not promoted[index]
+                    else streams[kind][index][part].data_ptr()
+                    for index in range(num_experts)
+                ]
+                result.append(
+                    torch.tensor(values, dtype=torch.int64, device=DEVICE)
+                )
+        return result
+
+    base_tables = tables(base_streams, masked=False)
+    delta_tables = tables(delta_streams, masked=True)
+
+    concurrency = int(ext.exl3_moe_max_concurrency(0))
+    temp_state = [
+        torch.empty(concurrency, 128, hidden, dtype=torch.half, device=DEVICE)
+        for _ in range(4)
+    ]
+    temp_intermediate = [
+        torch.empty(
+            concurrency, 128, intermediate, dtype=torch.half, device=DEVICE
+        )
+        for _ in range(4)
+    ]
+    output = torch.zeros(tokens, hidden, dtype=torch.float, device=DEVICE)
+
+    def run() -> None:
+        output.zero_()
+        ext.exl3_moe_dual(
+            a_hidden,
+            output,
+            expert_count,
+            token_sorted,
+            weight_sorted,
+            *temp_state,
+            *temp_intermediate,
+            0,
+            2,
+            2,
+            1,
+            2,
+            2,
+            3,
+            *base_tables,
+            *delta_tables,
+            False,
+            False,
+            False,
+            True,
+            ACT_LIMIT,
+            num_active,
+        )
+        torch.cuda.synchronize()
+
+    run()
+    first = output.clone()
+
+    reference = torch.zeros(tokens, hidden, dtype=torch.float, device=DEVICE)
+    for slot in range(flat_token.numel()):
+        token = int(flat_token[slot])
+        expert = int(flat_expert[slot])
+        row = a_hidden[token : token + 1]
+
+        def chain(streams, kind: str, mul1: bool, inp: torch.Tensor):
+            trellis, suh, svh = streams[kind][expert]
+            out = torch.empty(1, svh.numel(), dtype=torch.half, device=DEVICE)
+            a_had = torch.empty_like(inp)
+            ext.exl3_gemm(inp, trellis, out, suh, a_had, svh, -1, False, mul1, 0)
+            return out.float()
+
+        g = chain(base_streams, "w1", False, row)
+        u = chain(base_streams, "w3", False, row)
+        if promoted[expert]:
+            g = g + chain(delta_streams, "w1", True, row)
+            u = u + chain(delta_streams, "w3", True, row)
+        act = torch.clamp(torch.nn.functional.silu(g), max=ACT_LIMIT)
+        act = (act * torch.clamp(u, -ACT_LIMIT, ACT_LIMIT)).half()
+        d = chain(base_streams, "w2", False, act)
+        if promoted[expert]:
+            d = d + chain(delta_streams, "w2", True, act)
+        reference[token] += d[0] * weight
+
+    rel = relative_rms(first, reference)
+    finite = bool(torch.isfinite(first).all())
+    gate.check(
+        "dual exl3_moe b221cb0+d223cb2: mixed promotion vs chain",
+        "accumulation",
+        finite and rel <= args.accumulation_rel,
+        rel=rel,
+        limit=args.accumulation_rel,
+        finite=finite,
+        promoted=sum(promoted),
+        num_active=num_active,
+    )
+    run()
+    repeat_rel = relative_rms(output, first)
+    gate.check(
+        "dual exl3_moe b221cb0+d223cb2: repeat band (ticket scheduler)",
+        "repeat-band",
+        repeat_rel <= 1e-6,
+        rel=repeat_rel,
+        limit=1e-6,
+    )
+
+
 def run_dispatch_test(gate: Gate, path: str) -> None:
     result = subprocess.run(
         [sys.executable, path],
@@ -605,6 +768,7 @@ def main() -> None:
         validate_stream(gate, ext, args, name, a, stream, bits, codebook)
 
     fused_moe_tests(gate, ext, args, base_path, base_w2k, a_hidden)
+    dual_moe_tests(gate, ext, args, base_path, delta_path, manifest, a_hidden)
 
     if not args.skip_dispatch_test:
         if Path(args.dispatch_test).is_file():
