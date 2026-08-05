@@ -7,18 +7,18 @@ import argparse
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import torch
 import torch.nn.functional as F
 
 from lab_common import (
+    BENCH_SCHEMA_VERSION,
     CANONICAL_M,
     DEFAULT_PEAK_GB_S,
     HIDDEN,
     INTERMEDIATE,
     MUL1_MULT,
-    SCHEMA_VERSION,
     TOP_K,
     effective_bandwidth,
     git_dirty,
@@ -33,6 +33,25 @@ from exl3_import import load_exl3
 
 DEVICE = "cuda:0"
 NUM_EXPERTS = 256
+
+
+class RotatingCalls:
+    """Round-robin call bank used to keep weight working sets out of L2."""
+
+    def __init__(self, calls: list[Callable[[], Any]]) -> None:
+        if not calls:
+            raise ValueError("rotation requires at least one call")
+        self.calls = calls
+        self.index = 0
+
+    def __call__(self) -> Any:
+        call = self.calls[self.index]
+        self.index = (self.index + 1) % len(self.calls)
+        return call()
+
+    def prime(self) -> list[Any]:
+        """Run every set once, returning launch/autotune metadata."""
+        return [call() for call in self.calls]
 
 
 @dataclass(frozen=True)
@@ -92,6 +111,49 @@ class PackedProjection:
         stream = self.stream
         return stream.k * stream.n * stream.bits // 8 * assignments
 
+    def resident_weight_bytes(self) -> int:
+        return sum(
+            tensor.numel() * tensor.element_size()
+            for tensors in (self.trellis, self.suh, self.svh)
+            for tensor in tensors
+        )
+
+    def resident_weight_bytes_per_expert(self) -> int:
+        return sum(
+            tensors[0].numel() * tensors[0].element_size()
+            for tensors in (self.trellis, self.suh, self.svh)
+        )
+
+    def weight_storage_ptrs(self) -> set[int]:
+        return {
+            tensor.data_ptr()
+            for tensors in (self.trellis, self.suh, self.svh)
+            for tensor in tensors
+        }
+
+
+def weight_set_count(args: argparse.Namespace) -> int:
+    return args.rotation_sets if args.mode == "cold" else 1
+
+
+def require_disjoint_weight_sets(weight_sets: list[Any]) -> None:
+    """Reject dangling/aliased pointer-table rotations.
+
+    Pointer tables contain raw addresses and do not own their backing tensors.
+    Every call object must therefore retain its tensors, and cold replicas must
+    have disjoint allocations.
+    """
+    seen: set[int] = set()
+    for index, weight_set in enumerate(weight_sets):
+        pointers = weight_set.weight_storage_ptrs()
+        overlap = seen & pointers
+        if overlap:
+            raise RuntimeError(
+                f"weight rotation set {index} aliases {len(overlap)} "
+                "allocation(s) from an earlier set"
+            )
+        seen.update(pointers)
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -100,9 +162,21 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--iters", type=int, default=500)
     parser.add_argument("--peak-gbps", type=float, default=DEFAULT_PEAK_GB_S)
     parser.add_argument(
+        "--mode",
+        choices=("hot", "cold"),
+        default="hot",
+        help="hot repeats one weight set; cold round-robins weight replicas",
+    )
+    parser.add_argument(
+        "--rotation-sets",
+        type=int,
+        default=4,
+        help="number of weight replicas in cold mode (default: 4)",
+    )
+    parser.add_argument(
         "--kernels",
-        default="gemm,mgemm,layer,moe",
-        help="comma-separated subset: gemm,mgemm,layer,moe",
+        default="gemm,mgemm,layer,moe,wave",
+        help="comma-separated subset: gemm,mgemm,layer,moe,wave",
     )
     parser.add_argument(
         "--quick",
@@ -125,8 +199,31 @@ def add_record(
     byte_count: int,
     peak_gb_s: float,
     launch_cfg: dict[str, Any],
+    resident_weight_bytes: int | None = None,
 ) -> None:
     gb_s, pct_peak = effective_bandwidth(byte_count, us, peak_gb_s)
+    cache = {
+        "mode": payload["mode"],
+        "rotation_sets": payload["rotation"]["sets"],
+        "weight_sets_disjoint": True,
+        "weight_bytes_per_set": (
+            byte_count if resident_weight_bytes is None else resident_weight_bytes
+        ),
+    }
+    cache["working_set_bytes"] = (
+        cache["weight_bytes_per_set"] * cache["rotation_sets"]
+    )
+    cache["intervening_weight_bytes"] = (
+        cache["weight_bytes_per_set"] * max(cache["rotation_sets"] - 1, 0)
+    )
+    l2_bytes = payload["gpu"].get("l2_cache_bytes")
+    if l2_bytes:
+        cache["working_set_over_l2"] = round(
+            cache["working_set_bytes"] / l2_bytes, 3
+        )
+        cache["intervening_over_l2"] = round(
+            cache["intervening_weight_bytes"] / l2_bytes, 3
+        )
     record = {
         "kernel": kernel,
         "shape": shape,
@@ -137,6 +234,7 @@ def add_record(
         "GB_s_eff": round(gb_s, 3),
         "pct_peak": round(pct_peak, 3),
         "bytes_effective": byte_count,
+        "cache": cache,
         "launch_cfg": launch_cfg,
         "status": "pass",
     }
@@ -189,31 +287,35 @@ def bench_single_gemm(
 ) -> None:
     for codebook in ("3INST", "MUL1"):
         stream = Stream("w13", HIDDEN, INTERMEDIATE, 2, codebook)
-        packed = PackedProjection(stream, 1)
-        matrix = packed.trellis[0]
-        suh = packed.suh[0]
-        svh = packed.svh[0]
+        packeds = [
+            PackedProjection(stream, 1) for _ in range(weight_set_count(args))
+        ]
+        require_disjoint_weight_sets(packeds)
         a = (torch.randn(1, HIDDEN, device=DEVICE) * 0.05).half()
         a_had = torch.empty_like(a)
         output = torch.empty(1, INTERMEDIATE, device=DEVICE, dtype=torch.half)
         mcg_mult, mul1_mult = stream.selectors
 
-        def call() -> int:
-            return ext.exl3_gemm(
-                a,
-                matrix,
-                output,
-                suh,
-                a_had,
-                svh,
-                -1,
-                bool(mcg_mult),
-                bool(mul1_mult),
-                -1,
-            )
+        def make_call(packed: PackedProjection) -> Callable[[], int]:
+            def call() -> int:
+                return ext.exl3_gemm(
+                    a,
+                    packed.trellis[0],
+                    output,
+                    packed.suh[0],
+                    a_had,
+                    packed.svh[0],
+                    -1,
+                    bool(mcg_mult),
+                    bool(mul1_mult),
+                    -1,
+                )
 
-        shape_idx = int(call())
-        us = time_cuda_us(call, args.warmup, args.iters)
+            return call
+
+        rotation = RotatingCalls([make_call(packed) for packed in packeds])
+        shape_indices = [int(value) for value in rotation.prime()]
+        us = time_cuda_us(rotation, args.warmup, args.iters)
         add_record(
             payload,
             args.output,
@@ -223,11 +325,16 @@ def bench_single_gemm(
             codebook=codebook,
             variant="single-B-auto",
             us=us,
-            byte_count=packed.weight_bytes(1),
+            byte_count=packeds[0].weight_bytes(1),
             peak_gb_s=args.peak_gbps,
-            launch_cfg={"mode": "autotune", "shape_idx": shape_idx},
+            launch_cfg={
+                "mode": "autotune",
+                "shape_idx": shape_indices[0],
+                "shape_indices_by_set": shape_indices,
+            },
+            resident_weight_bytes=packeds[0].resident_weight_bytes(),
         )
-        del packed
+        del packeds
 
 
 def bench_projection(
@@ -239,7 +346,10 @@ def bench_projection(
     plan: str,
     reduction: bool,
 ) -> None:
-    packed = PackedProjection(stream, TOP_K)
+    packeds = [
+        PackedProjection(stream, TOP_K) for _ in range(weight_set_count(args))
+    ]
+    require_disjoint_weight_sets(packeds)
     mcg_mult, mul1_mult = stream.selectors
     for m in m_values:
         assignments = m * TOP_K
@@ -272,28 +382,32 @@ def bench_projection(
             )
             num_tokens = m
 
-        def call() -> int:
-            return ext.exl3_mgemm(
-                a,
-                packed.tables[0],
-                output,
-                packed.tables[1],
-                a_had,
-                packed.tables[2],
-                indices,
-                weights,
-                stream.bits,
-                -1,
-                mcg_mult,
-                mul1_mult,
-                -1,
-                -1,
-                0,
-                num_tokens,
-            )
+        def make_call(packed: PackedProjection) -> Callable[[], int]:
+            def call() -> int:
+                return ext.exl3_mgemm(
+                    a,
+                    packed.tables[0],
+                    output,
+                    packed.tables[1],
+                    a_had,
+                    packed.tables[2],
+                    indices,
+                    weights,
+                    stream.bits,
+                    -1,
+                    mcg_mult,
+                    mul1_mult,
+                    -1,
+                    -1,
+                    0,
+                    num_tokens,
+                )
 
-        shape_idx = int(call())
-        us = time_cuda_us(call, args.warmup, args.iters)
+            return call
+
+        rotation = RotatingCalls([make_call(packed) for packed in packeds])
+        shape_indices = [int(value) for value in rotation.prime()]
+        us = time_cuda_us(rotation, args.warmup, args.iters)
         add_record(
             payload,
             args.output,
@@ -310,16 +424,18 @@ def bench_projection(
             codebook=stream.codebook,
             variant=stream.name,
             us=us,
-            byte_count=packed.weight_bytes(assignments),
+            byte_count=packeds[0].weight_bytes(assignments),
             peak_gb_s=args.peak_gbps,
             launch_cfg={
                 "mode": "autotune",
-                "shape_idx": shape_idx,
+                "shape_idx": shape_indices[0],
+                "shape_indices_by_set": shape_indices,
                 "num_tokens": num_tokens,
             },
+            resident_weight_bytes=packeds[0].resident_weight_bytes(),
         )
         del a, a_had, output, indices, weights
-    del packed
+    del packeds
 
 
 class LayerStep:
@@ -473,6 +589,16 @@ class LayerStep:
             for packed in self.streams.values()
         )
 
+    def resident_weight_bytes(self) -> int:
+        return sum(
+            packed.resident_weight_bytes() for packed in self.streams.values()
+        )
+
+    def weight_storage_ptrs(self) -> set[int]:
+        return set().union(
+            *(packed.weight_storage_ptrs() for packed in self.streams.values())
+        )
+
 
 def bench_layer(
     ext: Any,
@@ -481,9 +607,13 @@ def bench_layer(
     m_values: tuple[int, ...],
 ) -> None:
     for m in m_values:
-        step = LayerStep(ext, m)
-        shape_indices = step()
-        us = time_cuda_us(step, args.warmup, args.iters)
+        steps = [LayerStep(ext, m) for _ in range(weight_set_count(args))]
+        require_disjoint_weight_sets(steps)
+        rotation = RotatingCalls(steps)
+        shape_indices_by_set = [
+            list(values) for values in rotation.prime()
+        ]
+        us = time_cuda_us(rotation, args.warmup, args.iters)
         add_record(
             payload,
             args.output,
@@ -499,15 +629,17 @@ def bench_layer(
             codebook="3INST+MUL1",
             variant="six-call-plus-SwiGLU",
             us=us,
-            byte_count=step.weight_bytes(),
+            byte_count=steps[0].weight_bytes(),
             peak_gb_s=args.peak_gbps,
             launch_cfg={
                 "mode": "autotune",
-                "shape_indices": list(shape_indices),
+                "shape_indices": shape_indices_by_set[0],
+                "shape_indices_by_set": shape_indices_by_set,
                 "num_tokens_down": m,
             },
+            resident_weight_bytes=steps[0].resident_weight_bytes(),
         )
-        del step
+        del steps, rotation
         torch.cuda.empty_cache()
 
 
@@ -617,6 +749,20 @@ class FusedMoeStep:
         return sum(
             packed.weight_bytes(assignments)
             for packed in (self.gate, self.up, self.down)
+        )
+
+    def resident_weight_bytes(self) -> int:
+        return self.num_active * sum(
+            packed.resident_weight_bytes_per_expert()
+            for packed in (self.gate, self.up, self.down)
+        )
+
+    def weight_storage_ptrs(self) -> set[int]:
+        return set().union(
+            *(
+                packed.weight_storage_ptrs()
+                for packed in (self.gate, self.up, self.down)
+            )
         )
 
 
@@ -752,6 +898,24 @@ class DualMoeStep:
             )
         return total
 
+    def resident_weight_bytes(self) -> int:
+        total_per_expert = sum(
+            packed.resident_weight_bytes_per_expert()
+            for packed in self.base.values()
+        )
+        if self.full_promotion:
+            total_per_expert += sum(
+                packed.resident_weight_bytes_per_expert()
+                for packed in self.delta.values()
+            )
+        return self.num_active * total_per_expert
+
+    def weight_storage_ptrs(self) -> set[int]:
+        projections = tuple(self.base.values()) + tuple(self.delta.values())
+        return set().union(
+            *(packed.weight_storage_ptrs() for packed in projections)
+        )
+
 
 def bench_moe(
     ext: Any,
@@ -762,10 +926,16 @@ def bench_moe(
     sm_count = payload["gpu"]["sm_count"]
     for plan_name, codebook, plan in MOE_PLANS:
         for m in m_values:
-            step = FusedMoeStep(ext, m, plan, codebook)
-            step()
+            steps = [
+                FusedMoeStep(ext, m, plan, codebook)
+                for _ in range(weight_set_count(args))
+            ]
+            require_disjoint_weight_sets(steps)
+            rotation = RotatingCalls(steps)
+            rotation.prime()
             torch.cuda.synchronize()
-            us = time_cuda_us(step, args.warmup, args.iters)
+            us = time_cuda_us(rotation, args.warmup, args.iters)
+            step = steps[0]
             groups = min(step.concurrency, step.num_active, 64)
             group_size = min(sm_count // max(groups, 1), 32)
             k_gate, k_up, k_down = plan
@@ -795,8 +965,9 @@ def bench_moe(
                     "K_plan": list(plan),
                     "K_instance": compile_time_k,
                 },
+                resident_weight_bytes=step.resident_weight_bytes(),
             )
-            del step
+            del step, steps, rotation
             torch.cuda.empty_cache()
 
     for variant, full_promotion in (
@@ -804,10 +975,16 @@ def bench_moe(
         ("dual-base-only", False),
     ):
         for m in m_values:
-            step = DualMoeStep(ext, m, full_promotion)
-            step()
+            steps = [
+                DualMoeStep(ext, m, full_promotion)
+                for _ in range(weight_set_count(args))
+            ]
+            require_disjoint_weight_sets(steps)
+            rotation = RotatingCalls(steps)
+            rotation.prime()
             torch.cuda.synchronize()
-            us = time_cuda_us(step, args.warmup, args.iters)
+            us = time_cuda_us(rotation, args.warmup, args.iters)
+            step = steps[0]
             groups = min(step.concurrency, step.num_active, 64)
             group_size = min(sm_count // max(groups, 1), 32)
             add_record(
@@ -834,13 +1011,168 @@ def bench_moe(
                     "group_size": group_size,
                     "K_instance": [2, 2, 1, 2, 2, 3],
                 },
+                resident_weight_bytes=step.resident_weight_bytes(),
             )
-            del step
+            del step, steps, rotation
             torch.cuda.empty_cache()
+
+
+class DecodeWaveStep:
+    """M=1 dual-plan serving step over six active experts."""
+
+    def __init__(self, ext: Any) -> None:
+        self.ext = ext
+        self.num_active = TOP_K
+        self.base = {
+            "gate": PackedProjection(
+                Stream("gate", HIDDEN, INTERMEDIATE, 2, "3INST"), TOP_K
+            ),
+            "up": PackedProjection(
+                Stream("up", HIDDEN, INTERMEDIATE, 2, "3INST"), TOP_K
+            ),
+            "down": PackedProjection(
+                Stream("down", INTERMEDIATE, HIDDEN, 1, "3INST"), TOP_K
+            ),
+        }
+        self.delta = {
+            "gate": PackedProjection(
+                Stream("gate", HIDDEN, INTERMEDIATE, 2, "MUL1"), TOP_K
+            ),
+            "up": PackedProjection(
+                Stream("up", HIDDEN, INTERMEDIATE, 2, "MUL1"), TOP_K
+            ),
+            "down": PackedProjection(
+                Stream("down", INTERMEDIATE, HIDDEN, 3, "MUL1"), TOP_K
+            ),
+        }
+        up = (
+            self.base["gate"],
+            self.base["up"],
+            self.delta["gate"],
+            self.delta["up"],
+        )
+        down = (self.base["down"], self.delta["down"])
+
+        def tables(projections: tuple[PackedProjection, ...]) -> tuple[torch.Tensor, ...]:
+            return tuple(
+                torch.tensor(
+                    [
+                        tensor.data_ptr()
+                        for projection in projections
+                        for tensor in getattr(projection, attribute)
+                    ],
+                    dtype=torch.int64,
+                    device=DEVICE,
+                )
+                for attribute in ("trellis", "suh", "svh")
+            )
+
+        self.up_tables = tables(up)
+        self.down_tables = tables(down)
+        self.hidden = (torch.randn(1, HIDDEN, device=DEVICE) * 0.05).half()
+        self.output = torch.zeros(1, HIDDEN, dtype=torch.float, device=DEVICE)
+        self.weights = torch.full(
+            (TOP_K,), 1.0 / TOP_K, dtype=torch.half, device=DEVICE
+        )
+        self.a_had = torch.empty(
+            4 * TOP_K, HIDDEN, dtype=torch.half, device=DEVICE
+        )
+        self.c_up = torch.empty(
+            4 * TOP_K, INTERMEDIATE, dtype=torch.half, device=DEVICE
+        )
+        self.d_in = torch.empty(
+            2 * TOP_K, INTERMEDIATE, dtype=torch.half, device=DEVICE
+        )
+        self.c_down = torch.empty(
+            2 * TOP_K, HIDDEN, dtype=torch.half, device=DEVICE
+        )
+
+    def __call__(self) -> None:
+        self.output.zero_()
+        self.ext.exl3_decode_wave_dual(
+            self.hidden,
+            self.output,
+            self.weights,
+            *self.up_tables,
+            *self.down_tables,
+            self.a_had,
+            self.c_up,
+            self.d_in,
+            self.c_down,
+            10.0,
+            self.num_active,
+        )
+
+    def _projections(self) -> tuple[PackedProjection, ...]:
+        return tuple(self.base.values()) + tuple(self.delta.values())
+
+    def weight_bytes(self) -> int:
+        return sum(
+            projection.weight_bytes(TOP_K)
+            for projection in self._projections()
+        )
+
+    def resident_weight_bytes(self) -> int:
+        return sum(
+            projection.resident_weight_bytes()
+            for projection in self._projections()
+        )
+
+    def weight_storage_ptrs(self) -> set[int]:
+        return set().union(
+            *(
+                projection.weight_storage_ptrs()
+                for projection in self._projections()
+            )
+        )
+
+
+def bench_wave(
+    ext: Any,
+    payload: dict[str, Any],
+    args: argparse.Namespace,
+) -> None:
+    steps = [DecodeWaveStep(ext) for _ in range(weight_set_count(args))]
+    require_disjoint_weight_sets(steps)
+    rotation = RotatingCalls(steps)
+    rotation.prime()
+    torch.cuda.synchronize()
+    us = time_cuda_us(rotation, args.warmup, args.iters)
+    step = steps[0]
+    add_record(
+        payload,
+        args.output,
+        kernel="exl3_decode_wave_dual",
+        shape={
+            "M": 1,
+            "H": HIDDEN,
+            "I": INTERMEDIATE,
+            "top_k": TOP_K,
+            "num_active": TOP_K,
+        },
+        plan="b221cb0+d223cb2",
+        codebook="3INST+MUL1",
+        variant="flat-wave-full-promotion",
+        us=us,
+        byte_count=step.weight_bytes(),
+        peak_gb_s=args.peak_gbps,
+        launch_cfg={
+            "up_subwaves": [[2, 0], [2, 2]],
+            "down_subwaves": [[1, 0], [3, 2]],
+            "side_stream": True,
+        },
+        resident_weight_bytes=step.resident_weight_bytes(),
+    )
+    del step, steps, rotation
+    torch.cuda.empty_cache()
 
 
 def main() -> None:
     args = parse_args()
+    if args.rotation_sets < 1:
+        raise ValueError("--rotation-sets must be positive")
+    if args.mode == "cold" and args.rotation_sets < 2:
+        raise ValueError("cold mode requires --rotation-sets >= 2")
     if args.quick:
         args.warmup = min(args.warmup, 5)
         args.iters = min(args.iters, 10)
@@ -849,7 +1181,7 @@ def main() -> None:
         m_values = CANONICAL_M
     validate_timing_budget(args.warmup, args.iters, args.quick)
     requested = {item.strip() for item in args.kernels.split(",") if item}
-    unknown = requested - {"gemm", "mgemm", "layer", "moe"}
+    unknown = requested - {"gemm", "mgemm", "layer", "moe", "wave"}
     if unknown:
         raise ValueError(f"unknown kernels: {sorted(unknown)}")
 
@@ -857,9 +1189,15 @@ def main() -> None:
     torch.manual_seed(0xD07C)
     _, ext = load_exl3()
     payload: dict[str, Any] = {
-        "schema_version": SCHEMA_VERSION,
+        "schema_version": BENCH_SCHEMA_VERSION,
         "kind": "exl3-kernel-benchmark",
         "canonical": not args.quick,
+        "mode": args.mode,
+        "rotation": {
+            "sets": weight_set_count(args),
+            "order": "round-robin",
+            "scope": "weight-replicas-per-record",
+        },
         "created_at": datetime.now(timezone.utc).isoformat(),
         "git_sha": git_sha(),
         "git_dirty": git_dirty(),
@@ -880,6 +1218,7 @@ def main() -> None:
     canary_iters = min(args.iters, 200)
     payload["canary"] = {
         "shape": "mgemm k=n=256 x1expert",
+        "mode": "hot-clock-sentinel",
         "warmup": canary_warmup,
         "iters": canary_iters,
         "start_us": round(mgemm_floor_us(ext, canary_warmup, canary_iters), 4),
@@ -895,6 +1234,11 @@ def main() -> None:
         )
         write_json_atomic(args.output, payload)
 
+    # Decode is the most cache/clock-sensitive record. Measure it before any
+    # sustained M=2048 work leaves the card in a different power/thermal state.
+    if "wave" in requested:
+        bench_wave(ext, payload, args)
+        canary_mid()
     if "gemm" in requested:
         bench_single_gemm(ext, payload, args)
         canary_mid()

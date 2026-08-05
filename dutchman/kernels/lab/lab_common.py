@@ -11,7 +11,11 @@ from typing import Any, Callable
 
 import torch
 
+# Parity artifacts keep their v1 contract. Benchmark artifacts have a
+# separate version because v2 makes cache residency an explicit part of the
+# measurement contract (hot loop vs rotating cold weight sets).
 SCHEMA_VERSION = 1
+BENCH_SCHEMA_VERSION = 2
 HIDDEN = 4096
 INTERMEDIATE = 2048
 TOP_K = 6
@@ -58,6 +62,9 @@ def gpu_metadata(device: int = 0) -> dict[str, Any]:
         "sm_count": props.multi_processor_count,
         "memory_bytes": props.total_memory,
     }
+    l2_cache_size = getattr(props, "L2_cache_size", None)
+    if l2_cache_size is not None:
+        meta["l2_cache_bytes"] = int(l2_cache_size)
     try:
         result = subprocess.run(
             [

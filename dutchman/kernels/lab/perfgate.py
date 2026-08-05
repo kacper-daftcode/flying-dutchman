@@ -13,6 +13,8 @@ from typing import Any
 
 from lab_common import record_key
 
+SUPPORTED_SCHEMA_VERSIONS = {1, 2}
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
@@ -28,10 +30,47 @@ def parse_args() -> argparse.Namespace:
 def load(path: str, allow_noncanonical: bool = False) -> dict[str, Any]:
     with Path(path).open(encoding="utf-8") as handle:
         payload = json.load(handle)
-    if payload.get("schema_version") != 1:
+    if payload.get("schema_version") not in SUPPORTED_SCHEMA_VERSIONS:
         raise ValueError(f"{path}: unsupported schema_version")
     if payload.get("kind") != "exl3-kernel-benchmark":
         raise ValueError(f"{path}: not an EXL3 kernel benchmark")
+    if payload["schema_version"] == 1:
+        payload.setdefault("mode", "hot")
+        payload.setdefault(
+            "rotation",
+            {
+                "sets": 1,
+                "order": "round-robin",
+                "scope": "weight-replicas-per-record",
+            },
+        )
+    else:
+        mode = payload.get("mode")
+        if mode not in {"hot", "cold"}:
+            raise ValueError(f"{path}: schema v2 requires mode hot or cold")
+        rotation = payload.get("rotation", {})
+        sets = rotation.get("sets")
+        if not isinstance(sets, int) or sets < 1:
+            raise ValueError(f"{path}: invalid rotation.sets")
+        if (
+            rotation.get("order") != "round-robin"
+            or rotation.get("scope") != "weight-replicas-per-record"
+        ):
+            raise ValueError(f"{path}: unsupported rotation contract")
+        if mode == "hot" and sets != 1:
+            raise ValueError(f"{path}: hot mode requires one weight set")
+        if mode == "cold" and sets < 2:
+            raise ValueError(f"{path}: cold mode requires at least two weight sets")
+        for record in payload.get("records", []):
+            cache = record.get("cache", {})
+            if (
+                cache.get("mode") != mode
+                or cache.get("rotation_sets") != sets
+                or cache.get("weight_sets_disjoint") is not True
+            ):
+                raise ValueError(
+                    f"{path}: record cache contract differs from top level"
+                )
     canary = payload.get("canary")
     if (
         canary is not None
@@ -66,6 +105,19 @@ def main() -> None:
     if not args.allow_noncanonical:
         if not baseline.get("canonical") or not candidate.get("canonical"):
             raise ValueError("performance gates require canonical benchmark runs")
+    if baseline["mode"] != candidate["mode"]:
+        raise ValueError(
+            f"cache-mode mismatch: baseline={baseline['mode']} "
+            f"candidate={candidate['mode']}"
+        )
+    if (
+        baseline["mode"] == "cold"
+        and baseline["rotation"] != candidate["rotation"]
+    ):
+        raise ValueError(
+            "cold rotation contract mismatch; compare the same set count, "
+            "order and scope"
+        )
 
     base_gpu = baseline.get("gpu", {})
     candidate_gpu = candidate.get("gpu", {})
@@ -122,6 +174,8 @@ def main() -> None:
         "created_at": datetime.now(timezone.utc).isoformat(),
         "status": "fail" if failed else "pass",
         "threshold_pct": args.threshold_pct,
+        "mode": baseline["mode"],
+        "rotation": baseline["rotation"],
         "baseline": {
             "path": str(Path(args.baseline).resolve()),
             "git_sha": baseline.get("git_sha"),
