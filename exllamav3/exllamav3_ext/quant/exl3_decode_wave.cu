@@ -64,15 +64,16 @@ static void decode_wave_gemv_kernel
     const int size_n
 )
 {
-    static_assert(bits == 2 || bits == 3, "decode wave: 2/3 bpw register extraction only");
+    static_assert(bits == 1 || bits == 2 || bits == 3,
+                  "decode wave: 1/2/3 bpw register extraction only");
     constexpr int WK = 16;
-    constexpr int WNT = 2;
+    constexpr int WNT = bits == 1 ? 4 : 2;   // 1 bpw: 8 words per tile, 4 tiles per warp load
     constexpr int PF = 4;
     constexpr int FOLD = 4;
     constexpr int THREADS = WK * 32;
     constexpr int COLS = WNT * 16;
     constexpr int TWORDS = 8 * bits;
-    constexpr int LOADS = bits == 2 ? WNT / 2 : WNT;
+    constexpr int LOADS = bits == 3 ? WNT : (WNT * TWORDS) / 32;
     constexpr int LSTRIDE = bits == 3 ? 24 : 32;
 
     const int warp = threadIdx.x / 32;
@@ -94,6 +95,12 @@ static void decode_wave_gemv_kernel
 
     // Per-lane extraction constants (see exl3_gemv_kernel)
     [[maybe_unused]] int x_src_a = 0, x_src_b = 0, x_s2 = 0;
+    if constexpr (bits == 1)
+    {
+        int i1 = lane >> 2;
+        x_src_b = i1;
+        x_src_a = (i1 + 7) & 7;
+    }
     if constexpr (bits == 2)
     {
         int i1 = lane >> 1;
@@ -175,7 +182,16 @@ static void decode_wave_gemv_kernel
             for (int t = 0; t < WNT; ++t)
             {
                 FragB f0, f1;
-                if constexpr (bits == 2)
+                if constexpr (bits == 1)
+                {
+                    // Four tiles per loaded word group: tile t lives in lanes t*8 .. +7
+                    const uint32_t w = bw[0];
+                    const int base = t << 3;
+                    uint32_t bwv = __shfl_sync(0xffffffffu, w, base + x_src_b);
+                    uint32_t awv = __shfl_sync(0xffffffffu, w, base + x_src_a);
+                    exl3_gemv_ns::dq8_regs_1bit<cb>(awv, bwv, lane << 3, f0, f1);
+                }
+                else if constexpr (bits == 2)
                 {
                     const uint32_t w = bw[t >> 1];
                     const int base = (t & 1) << 4;
@@ -387,6 +403,18 @@ void exl3_decode_wave_dual
 
     const int na = num_active;
 
+    // The cb0 and cb2 sub-waves are independent: run cb2 on a side stream,
+    // fenced by events, so the two classes overlap inside each wave
+    at::cuda::CUDAStream side = at::cuda::getStreamFromPool(false, hidden_state.device().index());
+    static cudaEvent_t ev_fork = nullptr, ev_join_up = nullptr, ev_join_dn = nullptr, ev_act = nullptr;
+    if (!ev_fork)
+    {
+        cudaEventCreateWithFlags(&ev_fork, cudaEventDisableTiming);
+        cudaEventCreateWithFlags(&ev_join_up, cudaEventDisableTiming);
+        cudaEventCreateWithFlags(&ev_join_dn, cudaEventDisableTiming);
+        cudaEventCreateWithFlags(&ev_act, cudaEventDisableTiming);
+    }
+
     // 1: input staging, 4*na slots
     {
         const int tasks = 4 * na * (size_h / 128);
@@ -394,16 +422,20 @@ void exl3_decode_wave_dual
         decode_wave_stage_in_kernel<<<blocks, 512, 0, stream>>>
             (x, up_suh, a_had_p, 4 * na, size_h);
     }
+    cudaEventRecord(ev_fork, stream);
+    cudaStreamWaitEvent(side.stream(), ev_fork, 0);
 
-    // 2: up wave — cb0 slots [0, 2na), cb2 slots [2na, 4na)
+    // 2: up wave — cb0 slots [0, 2na) on the main stream, cb2 [2na, 4na) on the side
     {
         const int groups = size_i / 32;
         decode_wave_gemv_kernel<2, 0><<<2 * na * groups, 512, 0, stream>>>
             (up_tr, a_had_p, c_up_p, 0, 2 * na, size_h, size_i);
-        decode_wave_gemv_kernel<2, 2><<<2 * na * groups, 512, 0, stream>>>
+        decode_wave_gemv_kernel<2, 2><<<2 * na * groups, 512, 0, side.stream()>>>
             (up_tr, a_had_p + (size_t) 2 * na * size_h, c_up_p + (size_t) 2 * na * size_i,
              2 * na, 2 * na, size_h, size_i);
     }
+    cudaEventRecord(ev_join_up, side.stream());
+    cudaStreamWaitEvent(stream, ev_join_up, 0);
 
     // 3: activation + down staging
     {
@@ -412,16 +444,20 @@ void exl3_decode_wave_dual
         decode_wave_act_stage_kernel<<<blocks, 512, 0, stream>>>
             (c_up_p, d_in_p, up_svh, dn_suh, na, size_i, act_limit);
     }
+    cudaEventRecord(ev_act, stream);
+    cudaStreamWaitEvent(side.stream(), ev_act, 0);
 
-    // 4: down wave — base (K2 stand-in, cb0) slots [0, na), delta (K3 cb2) [na, 2na)
+    // 4: down wave — base K1 cb0 slots [0, na) (main), delta K3 cb2 [na, 2na) (side).
+    // The 1 bpw instance packs 4 tiles per warp load, so its column groups are 64 wide
     {
-        const int groups = size_h / 32;
-        decode_wave_gemv_kernel<2, 0><<<na * groups, 512, 0, stream>>>
+        decode_wave_gemv_kernel<1, 0><<<na * (size_h / 64), 512, 0, stream>>>
             (dn_tr, d_in_p, c_dn_p, 0, na, size_i, size_h);
-        decode_wave_gemv_kernel<3, 2><<<na * groups, 512, 0, stream>>>
+        decode_wave_gemv_kernel<3, 2><<<na * (size_h / 32), 512, 0, side.stream()>>>
             (dn_tr, d_in_p + (size_t) na * size_i, c_dn_p + (size_t) na * size_h,
              na, na, size_i, size_h);
     }
+    cudaEventRecord(ev_join_dn, side.stream());
+    cudaStreamWaitEvent(stream, ev_join_dn, 0);
 
     // 5: output hadamard + weighted atomic scatter
     {

@@ -673,6 +673,120 @@ def dual_moe_tests(
     )
 
 
+def decode_wave_tests(
+    gate: Gate,
+    ext: Any,
+    args: argparse.Namespace,
+    base_path: Path,
+    delta_path: Path,
+    a_hidden: torch.Tensor,
+) -> None:
+    """exl3_decode_wave_dual vs the chain on real 0731 packs (M=1). Covers
+    the wave GEMV core incl. the 1 bpw register extraction (real K1 down)."""
+    hidden = a_hidden.shape[1]
+    x = a_hidden[:1].contiguous()
+    num_active = len(FUSED_EXPERTS)
+
+    base_streams: dict[str, list] = {"w1": [], "w3": [], "w2": []}
+    delta_streams: dict[str, list] = {"w1": [], "w3": [], "w2": []}
+    for expert in FUSED_EXPERTS:
+        base_streams["w1"].append(load_stream(base_path, f"e{expert}.w1.k2"))
+        base_streams["w3"].append(load_stream(base_path, f"e{expert}.w3.k2"))
+        base_streams["w2"].append(load_stream(base_path, f"e{expert}.w2.k1"))
+        delta_streams["w1"].append(load_stream(delta_path, f"e{expert}.w1.dk2"))
+        delta_streams["w3"].append(load_stream(delta_path, f"e{expert}.w3.dk2"))
+        delta_streams["w2"].append(load_stream(delta_path, f"e{expert}.w2.dk3"))
+    intermediate = base_streams["w1"][0][2].numel()
+
+    up_slots = (
+        base_streams["w1"] + base_streams["w3"]
+        + delta_streams["w1"] + delta_streams["w3"]
+    )
+    down_slots = base_streams["w2"] + delta_streams["w2"]
+
+    def table(slots, part):
+        return torch.tensor(
+            [s[part].data_ptr() for s in slots], dtype=torch.int64, device=DEVICE
+        )
+
+    weights = torch.full(
+        (num_active,), 1.0 / FUSED_TOP_K, dtype=torch.half, device=DEVICE
+    )
+    a_had = torch.empty(4 * num_active, hidden, dtype=torch.half, device=DEVICE)
+    c_up = torch.empty(
+        4 * num_active, intermediate, dtype=torch.half, device=DEVICE
+    )
+    d_in = torch.empty(
+        2 * num_active, intermediate, dtype=torch.half, device=DEVICE
+    )
+    c_down = torch.empty(2 * num_active, hidden, dtype=torch.half, device=DEVICE)
+    output = torch.zeros(1, hidden, dtype=torch.float, device=DEVICE)
+
+    def run() -> None:
+        output.zero_()
+        ext.exl3_decode_wave_dual(
+            x,
+            output,
+            weights,
+            table(up_slots, 0),
+            table(up_slots, 1),
+            table(up_slots, 2),
+            table(down_slots, 0),
+            table(down_slots, 1),
+            table(down_slots, 2),
+            a_had,
+            c_up,
+            d_in,
+            c_down,
+            ACT_LIMIT,
+            num_active,
+        )
+        torch.cuda.synchronize()
+
+    run()
+    first = output.clone()
+
+    reference = torch.zeros(1, hidden, dtype=torch.float, device=DEVICE)
+    for index in range(num_active):
+
+        def chain(streams, kind: str, mul1: bool, inp: torch.Tensor):
+            trellis, suh, svh = streams[kind][index]
+            out = torch.empty(1, svh.numel(), dtype=torch.half, device=DEVICE)
+            a_had_ = torch.empty_like(inp)
+            ext.exl3_gemm(inp, trellis, out, suh, a_had_, svh, -1, False, mul1, 0)
+            return out.float()
+
+        g = chain(base_streams, "w1", False, x) + chain(delta_streams, "w1", True, x)
+        u = chain(base_streams, "w3", False, x) + chain(delta_streams, "w3", True, x)
+        act = torch.clamp(torch.nn.functional.silu(g), max=ACT_LIMIT)
+        act = (act * torch.clamp(u, -ACT_LIMIT, ACT_LIMIT)).half()
+        d = chain(base_streams, "w2", False, act) + chain(
+            delta_streams, "w2", True, act
+        )
+        reference += d / FUSED_TOP_K
+
+    rel = relative_rms(first, reference)
+    finite = bool(torch.isfinite(first).all())
+    gate.check(
+        "decode-wave dual (real K1 down): vs chain",
+        "accumulation",
+        finite and rel <= args.accumulation_rel,
+        rel=rel,
+        limit=args.accumulation_rel,
+        finite=finite,
+        num_active=num_active,
+    )
+    run()
+    repeat_rel = relative_rms(output, first)
+    gate.check(
+        "decode-wave dual: repeat band (atomic scatter)",
+        "repeat-band",
+        repeat_rel <= 1e-6,
+        rel=repeat_rel,
+        limit=1e-6,
+    )
+
+
 def run_dispatch_test(gate: Gate, path: str) -> None:
     result = subprocess.run(
         [sys.executable, path],
@@ -769,6 +883,7 @@ def main() -> None:
 
     fused_moe_tests(gate, ext, args, base_path, base_w2k, a_hidden)
     dual_moe_tests(gate, ext, args, base_path, delta_path, manifest, a_hidden)
+    decode_wave_tests(gate, ext, args, base_path, delta_path, a_hidden)
 
     if not args.skip_dispatch_test:
         if Path(args.dispatch_test).is_file():

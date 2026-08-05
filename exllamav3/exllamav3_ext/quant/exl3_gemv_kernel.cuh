@@ -99,6 +99,23 @@ __device__ __forceinline__ void dq8_regs_4bits(uint32_t a, uint32_t b, FragB& f0
     decode8<cb>(w0, w1, w2, w3, w4, w5, w6, w7, f0, f1);
 }
 
+// Register form of dq8_aligned_1bit: 16-bit windows at 1-bit strides
+template <int cb>
+__device__ __forceinline__ void dq8_regs_1bit(uint32_t a, uint32_t b, int t_offset, FragB& f0, FragB& f1)
+{
+    uint32_t w0, w1, w2, w3, w4, w5, w6, w7;
+    b = fshift(b, a, (~t_offset) & 24);
+    w7 = b & 0xffff;
+    BFE16_IMM(w6, b, 1);
+    BFE16_IMM(w5, b, 2);
+    BFE16_IMM(w4, b, 3);
+    BFE16_IMM(w3, b, 4);
+    BFE16_IMM(w2, b, 5);
+    BFE16_IMM(w1, b, 6);
+    BFE16_IMM(w0, b, 7);
+    decode8<cb>(w0, w1, w2, w3, w4, w5, w6, w7, f0, f1);
+}
+
 // Register form of dq8_aligned_2bits: the two words and the funnel shift are lane-dependent
 template <int cb>
 __device__ __forceinline__ void dq8_regs_2bits(uint32_t a, uint32_t b, int t_offset, FragB& f0, FragB& f1)
