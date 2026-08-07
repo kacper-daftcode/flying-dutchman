@@ -1,4 +1,4 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1.4, 2026-08-07 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU)
+# FD jako produkt publiczny — karta koncepcyjna (v1.5, 2026-08-07 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN)
 
 Status: **OBOWIĄZUJE od v1.2** — krok 0 zamknięty aneksem (§12):
 wszystkie pozycje D0.1–D0.7 zatwierdzone (stanowiska stron z v1/v1.1
@@ -41,6 +41,14 @@ jako stale default capture w launcherze, naprawiony), C3 zamknięta
 floty), C1 z twardym **warunkiem środowiskowym** (zmierzona bitowa
 SKU-wrażliwość kwantyzatora ~5.7%); prowieniencja packów (§13.1
 pkt 3) rozszerzona o capture/quantizer/obraz/SKU.
+
+Zmiany v1.5 (strona floty, wykonanie kroku 2): **warstwa 2 wylądowała
+w `dutchman/ref/`** — oracle CPU (numpy, bez GPU; po odkryciu SKU z
+v1.4 to jedyna niezależna od środowiska definicja poprawności),
+wektory złote z wyczerpującymi tablicami 65536 okien per kodebook,
+runner konformancji (tryby cpu/ext) i bramka na realnych packach.
+Połowa 0731 bramki kroku 2 **GREEN** (szczegóły w wierszu kroku 2,
+§7); połowa K223 = strona Sinter, przeciw tym samym goldens.
 
 ## 1. Decyzja kierunkowa (user, 2026-08-07)
 
@@ -161,7 +169,7 @@ dla formatu („zamrażamy jako ostatnią rzecz", ryzyko #1).
 |---|---|---|
 | 0 | decyzje D0.1–D0.7 na piśmie (aneks do tej karty; D0.7 już rozstrzygnięte — aneks je odnotowuje) | zgoda obu stron — **ZAMKNIĘTY aneksem §12 (v1.2, 2026-08-07)** |
 | 1 | **RNG-exact do FD** jako zwykły kod (nie patch); pipeline K223 Sintera wskazuje na checkout FD | bajt-parity 75 shardów K223 vs obecny sidecar **oraz** *(v1.1, bramka symetryczna)* bajt-parity rebuildu packa floty (baza 3INST + Δ MUL1, artefakty 0731) vs istniejące packi — RNG-exact nie zmienia bajtów ŻADNEJ ze stron; jeśli zmienia, wchodzi jako opt-in za flagą (default bitowo nietknięty) — *(v1.2)* **kod wniesiony za flagą `FD_RNG_EXACT_BATCH` default 0** (wariant opt-in bramki spełniony konstrukcyjnie); OTWARTA certyfikacja parity wg macierzy §12.2 |
-| 2 | warstwa 2: oracle CPU + wektory złote + klasy tolerancji w FD; podpięcie do testów obu konsumentów | zielone na packach 0731 **i** na K223 |
+| 2 | warstwa 2: oracle CPU + wektory złote + klasy tolerancji w FD; podpięcie do testów obu konsumentów | zielone na packach 0731 **i** na K223 — *(v1.5)* narzędzia wylądowały (`dutchman/ref/`: oracle numpy bez GPU + goldens z WYCZERPUJĄCĄ tablicą 65536 okien per kodebook + runner konformancji); **połowa 0731 GREEN** (dekod bit-exact na krzemie: random K1–4 × 3 cb 12/12 + exhaustive 65536/65536 ×3; realne packi L0 16/16 base 3INST + Δ MUL1, łańcuch fp32 rel 0.0 vs GPU, kotwica f64 ~2.9e-7). Została połowa K223 — Sinter, przeciw TYM SAMYM goldens |
 | 3 | kontener kanoniczny + konwerter `SNTEXL3 ↔ fd-pack` | byte-exact round-trip na K223; manifesty spięte |
 | 4 | granica libki CUDA; BP konsumuje decode_wave/moe przez stabilne API (warianty hand-SASS za tym samym API — §1 pkt 5) | parity + perfgate BP bez regresji; krok warstwy wg celu kampanii (≤60 µs tor otwarty); zamrożenie kontraktu C dopiero wg klauzuli DRAFT (§5) |
 | 5 | **ekstrakcja libki Metal z Sintera** (poziomy A+B, potem C) za kulturą flag środowiskowych | hashe semantyczne bez zmian + przeplot ABBA bez regresji tok/s |
