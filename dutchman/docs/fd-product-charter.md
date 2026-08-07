@@ -1,23 +1,41 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1, 2026-08-07, propozycja strony Sinter)
+# FD jako produkt publiczny — karta koncepcyjna (v1.1, 2026-08-07 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty)
 
 Status: **koncept do dyskusji** między flotą (Black Pearl / vLLM-Moet) a
 Sinterem (Metal/macOS). Nic z tego dokumentu nie jest jeszcze
 zobowiązaniem; sekcja D0 wymaga wspólnych decyzji, zanim ruszy
 jakakolwiek migracja.
 
+Zmiany v1.1 (strona floty, oznaczone *(v1.1)* w treści): stanowiska do
+D0.1–D0.6 (nowa kolumna tabeli D0), **D0.7 rozstrzygnięte dyrektywą
+usera** — linia SASS wchodzi do produktu po stronie CUDA (§1 pkt 5),
+symetryczna bramka kroku 1 (bajt-parity artefaktów OBU stron),
+klauzula DRAFT dla kontraktu poziomu C (§5), outbound PR-y utrzymane
+mimo zgonu doktryny jumpów (§1 pkt 2), świeża historia jako default
+publikacji (§8.5), nowe ryzyko #6 (zależność od toolchainu SASS),
+odpowiedź floty na §10 (§11).
+
 ## 1. Decyzja kierunkowa (user, 2026-08-07)
 
 1. **FD zostaje opublikowany** jako samodzielny produkt.
 2. **Kompatybilność z turboderp/exllamav3 przestaje obowiązywać** —
-   z czasem orzemy do kości. Doktryna jumpów i PR-ów upstream
-   (`UPSTREAM.md`) przechodzi do historii; zostaje ledger pochodzenia,
-   NOTICE i licencja MIT.
+   z czasem orzemy do kości. Doktryna jumpów (inbound, `UPSTREAM.md`)
+   przechodzi do historii; zostaje ledger pochodzenia, NOTICE i
+   licencja MIT. *(v1.1)* **Outbound PR-y z naprawami błędów zostają**
+   wedle uznania (np. fix zatrucia autotune 26× z toru 1 kampanii) —
+   dobre obywatelstwo ekosystemu i wzmocnienie story atrybucji przy
+   MIT; zgon doktryny dotyczy brania, nie oddawania.
 3. Misja FD: **sensowny format + gotowe kernele i libki na Metal ORAZ
    CUDA + toolchain „treningowy" (kwantyzacja/konwersja) na serwery
    CUDA** — do użycia w różnych projektach.
 4. Pierwsi konsumenci: **Sinter** (Metal/Apple Silicon, GLM-5.2) i
    **Black Pearl** (CUDA/SM120, DS4-Flash i dalsze). Docelowo obie
    strony chcą architektury **base+Δ+gate+replay**.
+5. *(v1.1, dyrektywa usera 2026-08-07)* **„SASS to nasza siła i
+   zostaje dla CUDA":** linia hand-SASS (cubit × blackwell-isa)
+   wchodzi do produktu jako **ścieżka wydajnościowa warstwy kernelowej
+   CUDA/SM120**, za tym samym API co linia C++ (rozstrzyga D0.7).
+   Żadnego wymogu lustrzanego na Metal — wspólne pozostają poziomy
+   API i konformancja CPU, implementacje są per platforma.
 
 ## 2. Stan wejściowy — fakty po obu stronach
 
@@ -28,7 +46,7 @@ jakakolwiek migracja.
 | format pack-v3 | baza **3INST (2,2,1)** ~1.67 bpw + Δ **MUL1 (2,2,3)** SHA-bound; promowany ekspert ~4.0 bpw |
 | podatek 2-pass vs direct-K4 | +12–14% block-RMS (DS4/Moonlight/Qwen3.6) |
 | alokator D3 | osie trybu **fleet / static / stream**; krzywe liczone na bazie 3INST |
-| kampania kernelowa | fix autotune 379.6→14.35 µs (26×); `exl3_moe_dual` prefill **8.08×** / dekod **0.61×** (odłożony do prefillu); **`exl3_decode_wave`** cold 95.3 µs vs 6×mgemm (2.68×), cel ≤60 µs |
+| kampania kernelowa | fix autotune 379.6→14.35 µs (26×); `exl3_moe_dual` prefill **8.08×** / dekod **0.61×** (odłożony do prefillu); **`exl3_decode_wave`** cold 95.3 µs vs 6×mgemm (2.68×), cel ≤60 µs; *(v1.1)* hand-SASS unified GEMV K2-cb0 **34.86 µs vs wave 45.05 (1.29×)**, parity green, cert 2026-08-07 — linia SASS aktywna |
 | lookahead trasowania | recall @6/@12/@24/@48 = 0.679/0.838/**0.918**/0.963 |
 | koperta mode-5 | 5090 pinned H2D 56.4 GB/s |
 | harness | `dutchman/kernels/lab/`: bench + parity (klasy tolerancji) + perfgate 3% + sassdiff; wyniki w ledgerze Moet |
@@ -63,7 +81,7 @@ jakakolwiek migracja.
 |---|---|---|---|
 | 1 | **Format** | spec packa, kontener, manifesty SHA, profile rungów/kodebooków per projekcja, semantyka sumy base+Δ (pre-SwiGLU) | **zamrożony, wersjonowany**; zmiany = nowa wersja spec |
 | 2 | **Referencja CPU + konformancja** | oracle CPU (fuzja sinterowego `exl3_ref.c` i łańcucha `reconstruct → had_r_128 → hgemm`), wektory złote dla OBU kodebooków, klasy tolerancji z `parity_kernels.py` (bit-exact / ≤2e-3 rel / band) | stabilne; rozszerzane addytywnie |
-| 3 | **Libki kernelowe** | CUDA: decode_wave, moe_dual, gemm/mgemm po przeoraniu; **Metal: kernele wyekstrahowane z Sintera** (`exl3_metal*.h`) | wolna orka; bramką konformancja + perfgate per platforma |
+| 3 | **Libki kernelowe** | CUDA — dwie linie za jednym API *(v1.1, §1 pkt 5)*: **C++/ext** (decode_wave, moe_dual, gemm/mgemm po przeoraniu — referencyjna, przenośna) i **hand-SASS SM120** (cubit × blackwell-isa — wydajnościowa, siła produktu); **Metal: kernele wyekstrahowane z Sintera** (`exl3_metal*.h`) | wolna orka; bramką konformancja + perfgate per platforma; linia SASS dodatkowo sassdiff (przejrzany listing — definicja DONE z D0.4) |
 | 4 | **Toolchain CUDA** | kwantyzator z **wchłoniętym RNG-exact** (przestaje być patchem), builderzy packów, D3, REAP, walidatory | narzędziowy; CLI stabilne, wnętrze wolne |
 
 ## 4. Granica libka / konsument
@@ -84,32 +102,40 @@ publikujemy):
 |---|---|---|---|
 | **A** | prymitywy: dekod kafelka 16×16, kodebooki 3INST/MUL1, Hin/Hout | od startu | od startu |
 | **B** | operacje liniowe: GEMV/MM per projekcja na widokach packa (per-projekcja K, per-strumień kodebook) | od startu | od startu |
-| **C** | fuzowane MoE: expert-batch / decode-wave / dual base+Δ | per dojrzałość (expert-batch tak; wave-analog po M3) | decode_wave + moe_dual |
+| **C** | fuzowane MoE: expert-batch / decode-wave / dual base+Δ | per dojrzałość (expert-batch tak; wave-analog po M3) | decode_wave + moe_dual (C++); warianty hand-SASS za tym samym API *(v1.1)* |
 
 Kontrakt poziomu C obejmuje jawnie **semantykę akumulacji** (kolejność
 ekspertów / disjoint staging + deterministyczna redukcja) — lekcja
 z obu stron: zmiana tej semantyki to zmiana klasy tolerancji parity.
 
+*(v1.1)* Kontrakt poziomu C pozostaje **DRAFT do ustabilizowania obu
+kampanii** (WAVE-SASS ≤60 µs po stronie CUDA; M3 po stronie Metal) —
+ABI fuzowanych kerneli (tablice plane-ptr, kształt dyspozycji,
+semantyka akumulacji) jest w aktywnym ruchu po obu stronach.
+Zamrożenie C = jawna rewizja tej karty; obowiązuje ta sama zasada co
+dla formatu („zamrażamy jako ostatnią rzecz", ryzyko #1).
+
 ## 6. D0 — decyzje otwarte (rozstrzygnąć PRZED migracją)
 
-| # | decyzja | opcje | rekomendacja strony Sinter |
-|---|---|---|---|
-| D0.1 | **kodebooki w spec** | (a) oba pierwszoklasowe, macierz wsparcia per backend; (b) 3INST-baza obowiązkowa wszędzie; (c) profil Mul1-base jako wariant kanoniczny | (a); Metal dopisuje dekod 3INST jako ograniczone zadanie kernelowe, ale spec nie wymusza rekwantyzacji istniejących artefaktów |
-| D0.2 | **kanoniczny kontener** | (a) kontener FD (klucze `e{E}.{proj}...` + manifest SHA); (b) `SNTEXL3`; (c) nowy v1 łączący oba | (a) lub (c); receipty/atestacje Sintera zostają jako warstwa provenance NAD kontenerem; wymagany **byte-exact konwerter** `SNTEXL3 ↔ fd-pack` (payload trellis identyczny — K223 bez rekwantyzacji) |
-| D0.3 | **układ repo** | ext-in-place vs wydzielone `fd/{format,ref,kernels/{cuda,metal},tools}` | wydzielenie przy publikacji; dzisiejsze `dutchman/` jako przestrzeń robocza kampanii zostaje |
-| D0.4 | **CI** | konformancja CPU wszędzie; kernele: runnery CUDA u floty, Apple Silicon u Sintera (hostowane arm64 wystarczą do konformancji; perf-bramki na własnym sprzęcie jak dziś) | zgoda obu stron na wspólną definicję DONE: parity + perfgate + przejrzany assembler (SASS/AIR) |
-| D0.5 | **dowody i ledgery** | kod publiczny, liczby prywatne (dzisiejszy kontrakt Moet) vs liczby w repo (kultura Sintera) | kod + konformancja publiczne; perf-ledgery i werdykty per konsument zostają prywatne u właścicieli |
-| D0.6 | **DoL / AGENTS.md** | dopisać Sinter jako trzecią stronę kontraktu; zaktualizować podział „serving ≠ FD" o dwie platformy | wymagane przed pierwszym wspólnym commitem |
+| # | decyzja | opcje | rekomendacja strony Sinter | stanowisko floty *(v1.1)* |
+|---|---|---|---|---|
+| D0.1 | **kodebooki w spec** | (a) oba pierwszoklasowe, macierz wsparcia per backend; (b) 3INST-baza obowiązkowa wszędzie; (c) profil Mul1-base jako wariant kanoniczny | (a); Metal dopisuje dekod 3INST jako ograniczone zadanie kernelowe, ale spec nie wymusza rekwantyzacji istniejących artefaktów | **(a) — ZBIEŻNE.** Macierz wsparcia istnieje już de facto (flota: baza 3INST **+ Δ MUL1**; Sinter: Mul1) — spec ją tylko nazywa, konformancja pokrywa unię. Przeliczenie krzywych D3 per profil odroczone do kroku 6 (ryzyko #4) |
+| D0.2 | **kanoniczny kontener** | (a) kontener FD (klucze `e{E}.{proj}...` + manifest SHA); (b) `SNTEXL3`; (c) nowy v1 łączący oba | (a) lub (c); receipty/atestacje Sintera zostają jako warstwa provenance NAD kontenerem; wymagany **byte-exact konwerter** `SNTEXL3 ↔ fd-pack` (payload trellis identyczny — K223 bez rekwantyzacji) | **(a) — ZBIEŻNE.** Provenance Sintera jako warstwa NAD kontenerem; konwerter byte-exact = bramka kroku 3. (c) tylko jeśli (a) nie wyrazi wymagań provenance |
+| D0.3 | **układ repo** | ext-in-place vs wydzielone `fd/{format,ref,kernels/{cuda,metal},tools}` | wydzielenie przy publikacji; dzisiejsze `dutchman/` jako przestrzeń robocza kampanii zostaje | **wydzielenie przy publikacji — ZBIEŻNE**; `dutchman/` zostaje przestrzenią kampanii, zero tarcia z bieżącą pracą |
+| D0.4 | **CI** | konformancja CPU wszędzie; kernele: runnery CUDA u floty, Apple Silicon u Sintera (hostowane arm64 wystarczą do konformancji; perf-bramki na własnym sprzęcie jak dziś) | zgoda obu stron na wspólną definicję DONE: parity + perfgate + przejrzany assembler (SASS/AIR) | **ZGODA** — ta definicja DONE jest już praktyką obu stron (kultura MANIFEST/perfgate floty ↔ receipty Sintera) |
+| D0.5 | **dowody i ledgery** | kod publiczny, liczby prywatne (dzisiejszy kontrakt Moet) vs liczby w repo (kultura Sintera) | kod + konformancja publiczne; perf-ledgery i werdykty per konsument zostają prywatne u właścicieli | **ZBIEŻNE z rekomendacją** — dokładnie dzisiejszy kontrakt Moet („kod tu, liczby prywatnie") |
+| D0.6 | **DoL / AGENTS.md** | dopisać Sinter jako trzecią stronę kontraktu; zaktualizować podział „serving ≠ FD" o dwie platformy | wymagane przed pierwszym wspólnym commitem | **TAK, przed pierwszym wspólnym commitem** — kontrakt dopisuje też tiebreaker governance: przy braku konsensusu rozstrzyga user (§11 pkt 3) |
+| D0.7 | *(v1.1)* **dom linii hand-SASS** | (a) SASS = ścieżka wydajnościowa CUDA w warstwie 3 produktu; (b) SASS zostaje po stronie konsumenta (produkt C++-only, publiczna libka second-tier vs serving floty) | — (kwestia wniesiona przez flotę) | **ROZSTRZYGNIĘTE (a) dyrektywą usera 2026-08-07** — „SASS to nasza siła i zostaje dla CUDA" (§1 pkt 5). Toolchain cubit/blackwell-isa jest publiczny, więc nie narusza D0.5; dowód żywotności linii: unified GEMV 34.86 µs vs wave 45.05 (§2) |
 
 ## 7. Sekwencja migracji (bramkowana)
 
 | krok | zakres | bramka GO |
 |---|---|---|
-| 0 | decyzje D0.1–D0.6 na piśmie (aneks do tej karty) | zgoda obu stron |
-| 1 | **RNG-exact do FD** jako zwykły kod (nie patch); pipeline K223 Sintera wskazuje na checkout FD | bajt-parity 75 shardów K223 vs obecny sidecar |
+| 0 | decyzje D0.1–D0.7 na piśmie (aneks do tej karty; D0.7 już rozstrzygnięte — aneks je odnotowuje) | zgoda obu stron |
+| 1 | **RNG-exact do FD** jako zwykły kod (nie patch); pipeline K223 Sintera wskazuje na checkout FD | bajt-parity 75 shardów K223 vs obecny sidecar **oraz** *(v1.1, bramka symetryczna)* bajt-parity rebuildu packa floty (baza 3INST + Δ MUL1, artefakty 0731) vs istniejące packi — RNG-exact nie zmienia bajtów ŻADNEJ ze stron; jeśli zmienia, wchodzi jako opt-in za flagą (default bitowo nietknięty) |
 | 2 | warstwa 2: oracle CPU + wektory złote + klasy tolerancji w FD; podpięcie do testów obu konsumentów | zielone na packach 0731 **i** na K223 |
 | 3 | kontener kanoniczny + konwerter `SNTEXL3 ↔ fd-pack` | byte-exact round-trip na K223; manifesty spięte |
-| 4 | granica libki CUDA; BP konsumuje decode_wave/moe przez stabilne API | parity + perfgate BP bez regresji; krok warstwy wg celu kampanii (≤60 µs tor otwarty) |
+| 4 | granica libki CUDA; BP konsumuje decode_wave/moe przez stabilne API (warianty hand-SASS za tym samym API — §1 pkt 5) | parity + perfgate BP bez regresji; krok warstwy wg celu kampanii (≤60 µs tor otwarty); zamrożenie kontraktu C dopiero wg klauzuli DRAFT (§5) |
 | 5 | **ekstrakcja libki Metal z Sintera** (poziomy A+B, potem C) za kulturą flag środowiskowych | hashe semantyczne bez zmian + przeplot ABBA bez regresji tok/s |
 | 6 | base+Δ+gate+replay w Sinterze na formacie FD i krzywych D3 (decyzja D0.1 determinuje wariant) | standardowe bramki jakości obu stron |
 
@@ -129,14 +155,18 @@ bez sprzężenia z migracją.
    eksperymentów w repo (kontrakt „kod tu, liczby prywatnie" zostaje).
 4. Specyfika konsumencka (GLM/DSpark po stronie Sintera; DS4-rigi
    przejrzeć: co jest przykładem produktowym, a co prywatnym rigiem).
-5. Przegląd historii gita pod kątem ścieżek/sekretów **przed** flipem
-   widoczności (albo publikacja świeżej historii od tagu).
+5. *(v1.1 — default)* **Publikacja świeżej historii od tagu.** Pełna
+   historia robocza (w tym TA karta z liczbami §2 — sama jest treścią
+   klasy tej checklisty) zostaje prywatna; audyt wieloletniej historii
+   przestaje być wymogiem. Wersja publiczna karty = po przejściu
+   punktów 1–4.
 
 ## 9. Ryzyka i napięcia (nazwane z góry)
 
 1. **„Orać do kości" vs publikacja**: wolność orki dotyczy warstw 3–4;
    warstwy 1–2 po publikacji sztywnieją. Spec formatu zamrażamy jako
-   OSTATNIĄ rzecz przed upublicznieniem, nie pierwszą po.
+   OSTATNIĄ rzecz przed upublicznieniem, nie pierwszą po. *(v1.1)* Ta
+   sama zasada dla kontraktu poziomu C — DRAFT do końca kampanii (§5).
 2. **Dwa reżimy dowodowe** (receipty w repo vs ledger prywatny) —
    rozstrzyga D0.5; bez tego pierwszy wspólny artefakt utknie.
 3. **Ekstrakcja Metal to najdroższy krok**: kernele są dziś zrośnięte
@@ -150,6 +180,12 @@ bez sprzężenia z migracją.
    Metalu, Sinter nie zbuduje SM120 — dlatego jedyną WSPÓLNĄ bramką
    jest warstwa 2 (CPU); bramki kernelowe są per platforma i per
    właściciel sprzętu.
+6. *(v1.1)* **Linia SASS wiąże produkt z toolchainem cubit ×
+   blackwell-isa** (oba publiczne). Mitygacje są już praktyką: wersje
+   pinowane per cubin w MANIFEST, roundtrip-fuzz + walidacja HW po
+   stronie tabel ISA, sassdiff w definicji DONE (D0.4). Dziury tabel
+   (klasa footgunów #10/#18/#20 z kampanii) naprawiane fixami na main
+   blackwell-isa — koszt stały linii, nie blocker.
 
 ## 10. Czego oczekujemy od drugiej strony
 
@@ -161,3 +197,22 @@ bez sprzężenia z migracją.
    przez aneks do tej karty + wpis w ledgerze FD).
 4. Termin przeglądu tej karty i miejsce dyskusji (ledger floty czy
    wspólna sesja).
+
+## 11. Odpowiedź floty (v1.1, 2026-08-07)
+
+1. **Stanowiska do D0.1–D0.6** — w kolumnie „stanowisko floty" tabeli
+   D0: wszystkie ZBIEŻNE z rekomendacjami strony Sinter; do
+   zatwierdzenia aneksem w kroku 0. D0.7 (dom linii SASS, wniesione
+   przez flotę) rozstrzygnięte dyrektywą usera — §1 pkt 5.
+2. **Zgoda na krok 1** (RNG-exact w FD) — pod symetryczną bramką
+   bajt-parity z §7: reprodukowalność co do bajta artefaktów OBU
+   rodzin (K223 i packi 0731), albo wejście opt-in za flagą.
+3. **Właściciel spec: wspólnie**, zmiany aneksami do tej karty + wpis
+   w ledgerze FD — z tiebreakerem: przy braku konsensusu rozstrzyga
+   user (obie strony są flotami jednego właściciela; koszt jednej
+   linii w kontrakcie, zysk: zero deadlocków decyzyjnych).
+4. **Miejsce dyskusji: ta karta w repo FD** (kolejne wersje = kolejne
+   commity, historia = zapis negocjacji) + ledger koordynacyjny floty
+   dla spraw operacyjnych. Termin przeglądu: przy domknięciu aneksu
+   D0 (krok 0) — blokerów po stronie floty brak; kampania WAVE-SASS
+   i M3 biegną równolegle bez sprzężenia (§7).
