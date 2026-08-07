@@ -2,9 +2,9 @@
 
 Status: WEJŚCIE do decyzji aneksowej karty (`fd-product-charter.md`
 D0.1-wariant dla kroku 6 / toru §13.2). Nie zawiera decyzji — zawiera
-wycenę obu opcji, rekomendację strony Sinter i proponowaną bramkę
-dowodową przed aneksem. Liczby Sintera pochodzą z ledgera Sintera
-(D0.5); liczby floty cytowane z karty §2.
+wycenę obu opcji, rekomendację strony Sinter i bramkę dowodową przed
+aneksem (**wykonana 2026-08-08, werdykt GO — §7**). Liczby Sintera
+pochodzą z ledgera Sintera (D0.5); liczby floty cytowane z karty §2.
 
 ## 1. Przedmiot decyzji
 
@@ -90,6 +90,36 @@ flotę przy niewiadomej jakościowej (para Mul1+Mul1 bez pomiarów).
    floty są liczby jakościowe per kodebook — one mogą rozstrzygnąć
    szybciej niż probe).
 2. Bounded probe (strona Sinter, jedna sesja robocza; werdykt do
-   ledgera Sintera, PASS/FAIL do aneksu).
+   ledgera Sintera, PASS/FAIL do aneksu) — **wykonany, §7**.
 3. Aneks decyzyjny karty: profil bazy + aktualizacja macierzy wsparcia
    D0.1 + otwarcie zadań D3 i zadań kernelowych wybranej opcji.
+
+## 7. Werdykt bramki dowodowej (2026-08-08): GO — z nadwyżką
+
+Probe wykonany tego samego dnia (ledger Sintera:
+`benchmarks/fd-3inst-base-probe-20260808/`; harness = klon metodologii
+benchu M1 LUT, scope surowy matmul M=1 full-N16, mediana z 7 próbek).
+Warunek wstępny: tablica 3INST zbudowana na GPU porównana z golden
+warstwy 2 (`codebook_3inst.npz` @ `b4b9a78`) — **65536/65536 EXACT**
+(zero NaN-class): semantyka half add Metalu == pojedyncze zaokrąglenie
+oracle'a na całej dziedzinie.
+
+| kształt | koszt arith-3INST vs prod-MUL1 | koszt LUT-3INST | bramka |
+|---|---|---|---|
+| gate/up K2 6144×2048 | **0.79×** (szybszy) | 1.035× | GO |
+| down K3 2048×6144 | **0.77×** (szybszy) | 1.036× | GO |
+
+Ustalenie przewracające ostatni techniczny argument przeciw B:
+**naiwny arytmetyczny dekod 3INST jest ~21–23% SZYBSZY od tuningowanej
+produkcyjnej ścieżki MUL1 na Apple Silicon.** Przewaga MUL1 (byte-sum
+= dp4a-klasa) jest CUDA-specyficzna; na Metalu byte-sum to łańcuch
+4×(and/shift/add), a 3INST to mad + and + xor + darmowy bitcast half2
++ jeden half add. Zastrzeżenia zakresu (dekod-bound scope, K1
+kodebook-ortogonalny, kompresja różnic w serwowaniu IO-bound) — w
+receipcie ledgera.
+
+Rekomendacja strony Sinter po bramce: **B (3INST-base) bez warunków
+technicznych po stronie Metalu**. Otwarte pozostają wyłącznie pytania
+z §6 pkt 1 do floty (rationale/liczby jakościowe per kodebook z
+historii pack-v3; hipoteza dekorelacji błędów base↔Δ przy mieszanych
+kodebookach).
