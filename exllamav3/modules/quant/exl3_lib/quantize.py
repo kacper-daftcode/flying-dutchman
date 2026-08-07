@@ -1477,12 +1477,27 @@ def quantize_exl3_batch(
         # Finalize Hessians, replicating the serial path's per-tensor RNG stream. Fallback tensors are
         # handled individually by quantize_exl3
         finalized = []
+        # RNG-exact batch parity (product charter, step 1; opt-in). quantize_exl3()
+        # seeds once, then finalize_capture_H() may draw the input sign vector (su)
+        # before regularize() draws the output sign vector (sv). The batched
+        # schedule separates those two phases, and re-seeding in the regularization
+        # phase rewinds the stream for every distinct Hessian - and for the first
+        # tensor of a shared Hessian - so the advertised batch result differs from
+        # the scalar path. With FD_RNG_EXACT_BATCH=1 the exact post-finalize CUDA
+        # RNG state of each explicitly seeded tensor is preserved and resumed when
+        # sv is drawn, making the batch output byte-identical to the scalar path.
+        # The default 0 preserves v1.3.0 batch behavior bit-for-bit (symmetric
+        # byte-parity gate: dutchman/docs/fd-product-charter.md section 7).
+        rng_exact_batch = os.environ.get("FD_RNG_EXACT_BATCH", "0") == "1"
+        post_finalize_rng_states = {}
         batch_idx = []
         for t in range(n_t):
             qa = quant_args_list[t]
             if "seed" in qa:
                 torch.manual_seed(qa["seed"])
             q_fallback, H, L, su, H_diag = finalize_capture_H(H_datas[t], qa, verbose)
+            if rng_exact_batch and "seed" in qa:
+                post_finalize_rng_states[t] = torch.cuda.get_rng_state(device)
             if q_fallback:
                 finalized.append(None)
             else:
@@ -1501,7 +1516,10 @@ def quantize_exl3_batch(
         for t in batch_idx:
             qa = quant_args_list[t]
             if "seed" in qa:
-                torch.manual_seed(qa["seed"])
+                if rng_exact_batch:
+                    torch.cuda.set_rng_state(post_finalize_rng_states[t], device)
+                else:
+                    torch.manual_seed(qa["seed"])
             H, L, su, H_diag = finalized[t]
             weight = weights[t]
             if weight.device != device:
