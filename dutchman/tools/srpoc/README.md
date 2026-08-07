@@ -20,6 +20,7 @@ THIS directory (subdir scripts too — they import the root libs):
 | `build_base_pack.py` | serving base packs (3INST convention, per-projection K, resumable) |
 | `build_delta_pack.py` | residual ΔK packs, SHA-bound to a base pack (MUL1 indep — the pack-v3 law) |
 | `validate_base_pack.py` | pack → reconstruction parity checks |
+| `canonical_safetensors.py` | canonical safetensors header form (sorted keys, 8-aligned): verify / atomic canonicalize / selftest — makes file SHA a usable secondary fingerprint (charter §12.4 finding #1) |
 | `d3_heataware_pack.py` | heat-aware packs (per-projection alloc, indep/joint construction) — modes 2/3/5 product |
 | `d3_alloc_plan.py` | D3 allocator v1: budget planner with the operating MODE axis (fleet / static / stream), emits versioned `alloc-plan.json` |
 | `reap_score.py` | expert importance scorer (freq vs reap_sum; allocator input) |
