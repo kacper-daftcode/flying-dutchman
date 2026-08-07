@@ -2,7 +2,12 @@
 
 One repo, normal git, fleet rules. This is the exllamav3 fork; the vLLM fork
 (Black Pearl) has its own contract — read both if you work across the
-serving boundary.
+serving boundary. Since charter v1.2 (D0.6,
+`dutchman/docs/fd-product-charter.md`) **Sinter**
+(kacper-daftcode/sinter, Metal/Apple Silicon) is the third contract
+party: FD is becoming the published format/kernel/toolchain product,
+with Black Pearl and Sinter as its first consumers on CUDA and Metal
+respectively.
 
 ## The repo
 
@@ -29,10 +34,18 @@ Run `python3 dutchman/tools/base_delta.py` before pushing.
 
 ## Division of labor (do not blur it)
 
-Serving runtime for EXL3 (base tier, Δ-pool, gate, replay) is **Black
-Pearl's** code; this fork owns quantization, conversion and pack formats.
-A change that needs both sides lands as two commits, cross-referenced in
-their messages, fleet-style.
+FD owns the pack format, the CPU reference + conformance vectors, the
+kernel libs (CUDA C++ **and hand-SASS** per charter D0.7; Metal after
+charter step 5) and the CUDA quantization/conversion toolchain.
+Serving policies stay consumer-side and out of this repo: **Black
+Pearl** (CUDA/SM120: Δ-pool, gate, replay, mode-5 pager) and **Sinter**
+(Metal/Apple: NVMe pilots, ready-wave, context lending). A change that
+needs FD plus a consumer lands as cross-referenced commits,
+fleet-style.
+
+Governance (charter D0.6/§11): the format spec is co-owned; changes go
+through charter annexes plus a ledger row; on no-consensus the user
+tiebreaks.
 
 ## Concurrency — shared box
 

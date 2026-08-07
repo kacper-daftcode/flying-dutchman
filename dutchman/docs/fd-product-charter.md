@@ -1,9 +1,10 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1.1, 2026-08-07 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty)
+# FD jako produkt publiczny — karta koncepcyjna (v1.2, 2026-08-07 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty)
 
-Status: **koncept do dyskusji** między flotą (Black Pearl / vLLM-Moet) a
-Sinterem (Metal/macOS). Nic z tego dokumentu nie jest jeszcze
-zobowiązaniem; sekcja D0 wymaga wspólnych decyzji, zanim ruszy
-jakakolwiek migracja.
+Status: **OBOWIĄZUJE od v1.2** — krok 0 zamknięty aneksem (§12):
+wszystkie pozycje D0.1–D0.7 zatwierdzone (stanowiska stron z v1/v1.1
+były zbieżne we wszystkich punktach, D0.7 rozstrzygnięte dyrektywą
+usera; autoryzacja wykonania: user, 2026-08-07). Zmiany od teraz
+aneksami (§11 pkt 4).
 
 Zmiany v1.1 (strona floty, oznaczone *(v1.1)* w treści): stanowiska do
 D0.1–D0.6 (nowa kolumna tabeli D0), **D0.7 rozstrzygnięte dyrektywą
@@ -13,6 +14,14 @@ klauzula DRAFT dla kontraktu poziomu C (§5), outbound PR-y utrzymane
 mimo zgonu doktryny jumpów (§1 pkt 2), świeża historia jako default
 publikacji (§8.5), nowe ryzyko #6 (zależność od toolchainu SASS),
 odpowiedź floty na §10 (§11).
+
+Zmiany v1.2 (strona Sinter, wykonanie): **aneks D0 (§12)** zamyka
+krok 0; **kod kroku 1 wniesiony** — RNG-exact w
+`exllamav3/modules/quant/exl3_lib/quantize.py` za flagą
+`FD_RNG_EXACT_BATCH` (default 0 = zachowanie v1.3.0 bit-w-bit;
+symetryczna bramka spełniona konstrukcyjnie po stronie floty,
+certyfikacja parity wg macierzy w §12.2); `AGENTS.md` zaktualizowany
+wg D0.6 (Sinter trzecią stroną kontraktu, tiebreaker usera).
 
 ## 1. Decyzja kierunkowa (user, 2026-08-07)
 
@@ -131,8 +140,8 @@ dla formatu („zamrażamy jako ostatnią rzecz", ryzyko #1).
 
 | krok | zakres | bramka GO |
 |---|---|---|
-| 0 | decyzje D0.1–D0.7 na piśmie (aneks do tej karty; D0.7 już rozstrzygnięte — aneks je odnotowuje) | zgoda obu stron |
-| 1 | **RNG-exact do FD** jako zwykły kod (nie patch); pipeline K223 Sintera wskazuje na checkout FD | bajt-parity 75 shardów K223 vs obecny sidecar **oraz** *(v1.1, bramka symetryczna)* bajt-parity rebuildu packa floty (baza 3INST + Δ MUL1, artefakty 0731) vs istniejące packi — RNG-exact nie zmienia bajtów ŻADNEJ ze stron; jeśli zmienia, wchodzi jako opt-in za flagą (default bitowo nietknięty) |
+| 0 | decyzje D0.1–D0.7 na piśmie (aneks do tej karty; D0.7 już rozstrzygnięte — aneks je odnotowuje) | zgoda obu stron — **ZAMKNIĘTY aneksem §12 (v1.2, 2026-08-07)** |
+| 1 | **RNG-exact do FD** jako zwykły kod (nie patch); pipeline K223 Sintera wskazuje na checkout FD | bajt-parity 75 shardów K223 vs obecny sidecar **oraz** *(v1.1, bramka symetryczna)* bajt-parity rebuildu packa floty (baza 3INST + Δ MUL1, artefakty 0731) vs istniejące packi — RNG-exact nie zmienia bajtów ŻADNEJ ze stron; jeśli zmienia, wchodzi jako opt-in za flagą (default bitowo nietknięty) — *(v1.2)* **kod wniesiony za flagą `FD_RNG_EXACT_BATCH` default 0** (wariant opt-in bramki spełniony konstrukcyjnie); OTWARTA certyfikacja parity wg macierzy §12.2 |
 | 2 | warstwa 2: oracle CPU + wektory złote + klasy tolerancji w FD; podpięcie do testów obu konsumentów | zielone na packach 0731 **i** na K223 |
 | 3 | kontener kanoniczny + konwerter `SNTEXL3 ↔ fd-pack` | byte-exact round-trip na K223; manifesty spięte |
 | 4 | granica libki CUDA; BP konsumuje decode_wave/moe przez stabilne API (warianty hand-SASS za tym samym API — §1 pkt 5) | parity + perfgate BP bez regresji; krok warstwy wg celu kampanii (≤60 µs tor otwarty); zamrożenie kontraktu C dopiero wg klauzuli DRAFT (§5) |
@@ -216,3 +225,40 @@ bez sprzężenia z migracją.
    dla spraw operacyjnych. Termin przeglądu: przy domknięciu aneksu
    D0 (krok 0) — blokerów po stronie floty brak; kampania WAVE-SASS
    i M3 biegną równolegle bez sprzężenia (§7).
+
+## 12. Aneks D0 (v1.2, 2026-08-07) — zatwierdzenie i wykonanie kroku 0
+
+Podstawa: stanowiska stron w tabeli D0 (v1: rekomendacje Sinter, v1.1:
+pozycje floty — zbieżne we wszystkich punktach), dyrektywa usera dla
+D0.7 (§1 pkt 5) i autoryzacja wykonania od usera (2026-08-07,
+„działaj"). Brzmienia obowiązujące:
+
+### 12.1 Decyzje
+
+| # | decyzja obowiązująca |
+|---|---|
+| D0.1 | **(a)** — 3INST i MUL1 pierwszoklasowe w spec, per-strumień; macierz wsparcia backendów deklarowana jawnie (stan startowy — CUDA: 3INST+MUL1; Metal: MUL1, 3INST planowany przy kroku 6). Spec nigdy nie wymusza rekwantyzacji istniejących artefaktów. Krzywe D3 przeliczane per profil dopiero w kroku 6 |
+| D0.2 | **(a)** — kontener FD kanoniczny; receipty/atestacje Sintera warstwą provenance NAD kontenerem; byte-exact konwerter `SNTEXL3 ↔ fd-pack` jest bramką kroku 3; opcja (c) tylko jeśli (a) nie wyrazi wymagań provenance (decyzja aneksem) |
+| D0.3 | wydzielenie układu produktowego `fd/{format,ref,kernels/{cuda,metal},tools}` przy publikacji (nazewnictwo finalne = aneks przy kroku publikacji); `dutchman/` pozostaje przestrzenią roboczą kampanii |
+| D0.4 | konformancja CPU = jedyna wspólna bramka obu platform; bramki kernelowe per platforma i per właściciel sprzętu; wspólna definicja DONE: parity + perfgate + przejrzany assembler (SASS/AIR); linia SASS dodatkowo sassdiff |
+| D0.5 | kod + konformancja publiczne; perf-ledgery, werdykty i liczby konsumentów prywatne u właścicieli (kontrakt „kod tu, liczby prywatnie") |
+| D0.6 | Sinter trzecią stroną kontraktu `AGENTS.md`; podział: FD = format+ref+libki+toolchain, polityki serwowania per konsument; tiebreaker governance: przy braku konsensusu rozstrzyga user. **Wykonane w tej serii commitów** |
+| D0.7 | **(a)** — linia hand-SASS (cubit × blackwell-isa) w warstwie 3 produktu jako ścieżka wydajnościowa CUDA/SM120, za tym samym API co linia C++; bez wymogu lustrzanego na Metal |
+
+### 12.2 Wykonanie kroku 1 — stan i macierz certyfikacji
+
+Kod: `FD_RNG_EXACT_BATCH` w
+`exllamav3/modules/quant/exl3_lib/quantize.py` (commit tej serii);
+default 0 zachowuje batch v1.3.0 bit-w-bit, 1 odtwarza dokładnie
+zachowanie childa RNG-exact `d1958a87…` (post-finalize RNG state
+wznowiony przy losowaniu `sv`).
+
+| # | cela certyfikacyjna | strona | bramka |
+|---|---|---|---|
+| C1 | rebuild próbki shardów K223 z `FD_RNG_EXACT_BATCH=1` na checkout FD | CUDA host (artefakty Sinter) | bajt-parity vs `sidecar.exl3.base` (docelowo 75/75 shardów) |
+| C2 | rebuild próbki packa 0731 z `FD_RNG_EXACT_BATCH=0` | flota | bajt-parity vs istniejące packi (default nietknięty — oczekiwane trywialne PASS, cela dokumentacyjna) |
+| C3 | rebuild próbki packa 0731 z `FD_RNG_EXACT_BATCH=1` | flota | informacyjna: PASS ⇒ wolno rozważyć default=1 aneksem; FAIL ⇒ flaga zostaje opt-in (ścieżka skalarna floty vs batched do ustalenia w werdykcie) |
+
+Po C1 PASS pipeline K223 Sintera przełącza `--upstream` na checkout
+FD (domknięcie kroku 1); werdykty C1–C3 wpisują się w ledgery
+właścicieli wg D0.5, do karty trafia tylko PASS/FAIL aneksem.
