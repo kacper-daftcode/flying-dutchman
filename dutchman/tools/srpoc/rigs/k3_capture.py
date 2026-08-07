@@ -360,7 +360,7 @@ def main():
                        f"{args.out}/H_layer{o:02d}.pt")
             torch.save(torch.cat(cap["xs"]), f"{args.out}/x_layer{o:02d}.pt")
             d = (cap["H"].diagonal() / max(cap["count"], 1))
-            q = torch.tensor([0.5, 0.99], device=d.device)
+            q = torch.tensor([0.5, 0.99], dtype=d.dtype, device=d.device)
             p50, p99 = torch.quantile(d, q).tolist()
             stats[f"layer{o:02d}"] = dict(
                 transformer_layer=li, tokens=cap["count"],
