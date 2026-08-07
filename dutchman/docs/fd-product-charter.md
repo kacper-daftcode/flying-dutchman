@@ -1,4 +1,4 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1.5, 2026-08-07 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN)
+# FD jako produkt publiczny — karta koncepcyjna (v1.6, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY)
 
 Status: **OBOWIĄZUJE od v1.2** — krok 0 zamknięty aneksem (§12):
 wszystkie pozycje D0.1–D0.7 zatwierdzone (stanowiska stron z v1/v1.1
@@ -49,6 +49,14 @@ wektory złote z wyczerpującymi tablicami 65536 okien per kodebook,
 runner konformancji (tryby cpu/ext) i bramka na realnych packach.
 Połowa 0731 bramki kroku 2 **GREEN** (szczegóły w wierszu kroku 2,
 §7); połowa K223 = strona Sinter, przeciw tym samym goldens.
+
+Zmiany v1.6 (strona Sinter, werdykt kroku 1): **§12.4** — **C1 PASS**
+na SKU buildu sidecara (B300 SXM6): kontrola środowiskowa pełnym
+release runnerem 3072/3072 tensorów bit-exact, FD@flaga=1 96/96,
+kontrola negatywna flaga=0 FAIL-jak-oczekiwano; ustalenia: SHA pliku
+sharda niekanoniczne przez kolejność metadanych safetensors (bramki =
+porównanie per tensor), potrójne potwierdzenie niewrażliwości ścieżki
+kwantyzacji na wersję ext. **Krok 1 ZAMKNIĘTY**, tor §13.2 otwarty.
 
 ## 1. Decyzja kierunkowa (user, 2026-08-07)
 
@@ -168,7 +176,7 @@ dla formatu („zamrażamy jako ostatnią rzecz", ryzyko #1).
 | krok | zakres | bramka GO |
 |---|---|---|
 | 0 | decyzje D0.1–D0.7 na piśmie (aneks do tej karty; D0.7 już rozstrzygnięte — aneks je odnotowuje) | zgoda obu stron — **ZAMKNIĘTY aneksem §12 (v1.2, 2026-08-07)** |
-| 1 | **RNG-exact do FD** jako zwykły kod (nie patch); pipeline K223 Sintera wskazuje na checkout FD | bajt-parity 75 shardów K223 vs obecny sidecar **oraz** *(v1.1, bramka symetryczna)* bajt-parity rebuildu packa floty (baza 3INST + Δ MUL1, artefakty 0731) vs istniejące packi — RNG-exact nie zmienia bajtów ŻADNEJ ze stron; jeśli zmienia, wchodzi jako opt-in za flagą (default bitowo nietknięty) — *(v1.2)* **kod wniesiony za flagą `FD_RNG_EXACT_BATCH` default 0** (wariant opt-in bramki spełniony konstrukcyjnie); OTWARTA certyfikacja parity wg macierzy §12.2 |
+| 1 | **RNG-exact do FD** jako zwykły kod (nie patch); pipeline K223 Sintera wskazuje na checkout FD | bajt-parity 75 shardów K223 vs obecny sidecar **oraz** *(v1.1, bramka symetryczna)* bajt-parity rebuildu packa floty (baza 3INST + Δ MUL1, artefakty 0731) vs istniejące packi — RNG-exact nie zmienia bajtów ŻADNEJ ze stron; jeśli zmienia, wchodzi jako opt-in za flagą (default bitowo nietknięty) — *(v1.2)* **kod wniesiony za flagą `FD_RNG_EXACT_BATCH` default 0** (wariant opt-in bramki spełniony konstrukcyjnie) — *(v1.6)* **ZAMKNIĘTY**: C2/C3 PASS (flota, §12.3), **C1 PASS** (Sinter, SKU buildu B300, §12.4); przełączenie `--upstream` pipeline'u K223 na checkout FD następuje z pierwszym buildem nowego epochu (§13.1), pełne 75/75 domyka się wtedy naturalnie |
 | 2 | warstwa 2: oracle CPU + wektory złote + klasy tolerancji w FD; podpięcie do testów obu konsumentów | zielone na packach 0731 **i** na K223 — *(v1.5)* narzędzia wylądowały (`dutchman/ref/`: oracle numpy bez GPU + goldens z WYCZERPUJĄCĄ tablicą 65536 okien per kodebook + runner konformancji); **połowa 0731 GREEN** (dekod bit-exact na krzemie: random K1–4 × 3 cb 12/12 + exhaustive 65536/65536 ×3; realne packi L0 16/16 base 3INST + Δ MUL1, łańcuch fp32 rel 0.0 vs GPU, kotwica f64 ~2.9e-7). Została połowa K223 — Sinter, przeciw TYM SAMYM goldens |
 | 3 | kontener kanoniczny + konwerter `SNTEXL3 ↔ fd-pack` | byte-exact round-trip na K223; manifesty spięte |
 | 4 | granica libki CUDA; BP konsumuje decode_wave/moe przez stabilne API (warianty hand-SASS za tym samym API — §1 pkt 5) | parity + perfgate BP bez regresji; krok warstwy wg celu kampanii (≤60 µs tor otwarty); zamrożenie kontraktu C dopiero wg klauzuli DRAFT (§5) |
@@ -304,13 +312,51 @@ tylko dla użytkowników ścieżki batchowej — dziś: pipeline K223).
 |---|---|
 | C2 | **PASS** — bajt-exact rebuild warstwy 0 (120/120 pól trellis/suh/svh, 8 ekspertów) vs wysłany pack `exl3-l00`, fork 39aa48e @ PRO 6000 + **capture-0731**. Pierwotny przebieg dał FAIL i został w pełni zdiagnozowany: **stale default launchera** wskazywał capture sprzed dyrektywy 0731 (inny rozkład danych ⇒ inne Hessiany ⇒ ~94% trellisa inne przy zgodnych seedach/suh/svh); default naprawiony (`launch/run_container.sh` → capture-0731). Lekcja produktowa: **wejścia kwantyzacji są częścią tożsamości packa** — stąd rozszerzenie prowieniencji niżej. Dodatkowo: rebuild v1.2.1-stock == rebuild v1.3.0-fork bit w bit (dryf wersji kwantyzatora na tej ścieżce wykluczony) |
 | C3 | **ZAMKNIĘTA — vacuous dla 0731** (buildery floty = skalarna `quantize_exl3`, flaga nie dotyka tych ścieżek). Dowód komplementarny: in-process A/B skalar ↔ batch@`FD_RNG_EXACT_BATCH=1` na argumentach floty (3INST, seedy per tensor, mieszane K, layouty shared-H i stacked) = **parity bit-exact 240/240 tensorów**. Wspiera przyszłe default=1 dla użytkowników ścieżki batchowej; buildery floty pozostają skalarne (batch nie daje zysku czasowego na kanonicznych kształtach — pomiar w ledgerze floty, D0.5) |
-| C1 | OTWARTA (strona Sinter) — **WARUNEK ŚRODOWISKOWY, pomiar floty:** kwantyzator jest **bitowo wrażliwy na SKU GPU** (~5.7% słów trellis różni się PRO 6000 ↔ RTX 5090 przy identycznych wejściach, seedach i kodzie; RNG stabilny — suh/svh zgodne). C1 musi liczyć na **tym samym SKU i z tymi samymi wejściami** co build sidecara — inaczej FAIL środowiskowy pozoruje problem RNG |
+| C1 | OTWARTA (strona Sinter) — **WARUNEK ŚRODOWISKOWY, pomiar floty:** kwantyzator jest **bitowo wrażliwy na SKU GPU** (~5.7% słów trellis różni się PRO 6000 ↔ RTX 5090 przy identycznych wejściach, seedach i kodzie; RNG stabilny — suh/svh zgodne). C1 musi liczyć na **tym samym SKU i z tymi samymi wejściami** co build sidecara — inaczej FAIL środowiskowy pozoruje problem RNG — *(v1.6)* **PASS, §12.4** (wykonana na SKU buildu B300 SXM6 z zapieczętowanymi wejściami; warunek środowiskowy dotrzymany) |
 
 Wniosek produktowy *(rozszerza §13.1 pkt 3)*: prowieniencja packa =
 master + **capture (ścieżka+SHA)** + **quantizer SHA** + **obraz** +
 **SKU GPU**. Naprawa pojedynczej warstwy packa musi trafić w SKU jej
 lane'a — albo pociąga rebuild Δ tej warstwy (Δ jest SHA-bound do
 bazy). Pełne JSON-y werdyktów i szczegóły perf: ledger floty (D0.5).
+
+### 12.4 Aneks v1.6 (2026-08-08) — werdykt C1 (strona Sinter): PASS
+
+Wykonana na **SKU buildu sidecara** (B300 SXM6 AC, host buildu K223)
+z zapieczętowanymi wejściami produkcyjnymi (workspace d195/B2,
+SOURCE l00003 `da8ceff9…`) — warunek środowiskowy z §12.3 dotrzymany
+wprost. Cztery cele, wzorzec kontrola-pozytywna/negatywna:
+
+| cela | ścieżka / upstream | werdykt |
+|---|---|---|
+| A — kontrola środowiskowa | pełny release runner (`--k223-release-input`), rngfix `d1958a87` | **PASS**: warstwa 3, **3072/3072 tensorów bit-exact** vs sealed shard |
+| B0 — wierność sondy | sonda in-process (helpery release'u, wstrzyknięty kwantyzator), rngfix | **PASS**: 96/96 |
+| B1 — **właściwa C1** | sonda in-process, **FD `0e68f6f` + `FD_RNG_EXACT_BATCH=1`** | **PASS**: 96/96 tensorów bit-exact vs sealed |
+| B2 — kontrola negatywna | FD + flaga=0 (stock v1.3.0 batch) | **FAIL zgodnie z oczekiwaniem** (suh/svh/trellis masowo, np. trellis e0.gate 1 572 842 słów) — czułość sondy dowiedziona |
+
+Ustalenia przy okazji (obie strony powinny je znać):
+
+1. **SHA pliku sharda ≠ prymityw bramki**: ramię A odtworzyło tensory
+   bit-w-bit, a plik ma inne SHA wyłącznie przez niedeterministyczną
+   KOLEJNOŚĆ kluczy metadanych safetensors. Bramki parity porównują
+   per tensor (jak C2 floty); kanonizacja kolejności metadanych =
+   kandydat do toolchaina (warstwa 4) przed publikacją.
+2. **Niewrażliwość ścieżki kwantyzacji na wersję ext potwierdzona
+   u nas potrójnie**: pinowany `b15e83af…`, przebudowany `23f0b6e1…`
+   i zbudowany z FD `88de7d32…` dają identyczne bajty (spójne z C2
+   floty). SKU-wrażliwość (§12.3) pozostaje jedynym znanym wektorem
+   środowiskowym.
+3. Komplementarnie do 240/240 floty (3INST): B1/B2 dowodzą semantykę
+   flagi na argumentach K223 (**MUL1**, shared-H gate/up + stacked
+   pairs down, granice B2, seed=layer).
+
+Zakres: bounded (L3: ramię A pełne 256 ekspertów; B1 próbka 8×3×4).
+Pełne 75/75 domknie się przy pierwszym buildzie pipeline'u K223 na
+checkoucie FD (następny epoch — wg §13.1 z masterem FP8). **Krok 1 =
+ZAMKNIĘTY**; tor równoległy §13.2 (2-pass u Sintera) formalnie
+OTWARTY. Werdykty (b0/b1/b2.json + sonda + receipt): ledger Sintera
+`benchmarks/k223-c1-fd-rng-exact-20260808/` (D0.5); scratch dowodowy
+na hoście buildu: `/root/c1-probe-20260808/`.
 
 ## 13. Aneks v1.3 (2026-08-07) — dyrektywy floty (user)
 
