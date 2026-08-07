@@ -12,6 +12,7 @@ hand-SASS, Metal) certifies against it, not against another GPU.
 | `make_goldens.py` | emits `golden/`: exhaustive 65 536-window codebook tables + seeded tile/chain vectors |
 | `check_conformance.py` | `--impl cpu` (oracle vs committed goldens, no GPU); `--impl ext` (ext vs oracle on silicon: random tensors K1–4 × all codebooks + **exhaustive** window sweep via byte-aligned K=8 chain tiles) |
 | `test_ref_vs_pack_0731.py` | the fleet half of the step-2 gate: oracle vs ext on REAL 0731 base (3INST) + delta (MUL1) tensors |
+| `test_ref_vs_k223.py` | the Sinter half of the step-2 gate: oracle vs the Sinter scalar reference (`exl3_ref.c` through a shared library, no GPU) on the REAL K223 sidecar + the mul1 goldens |
 
 Tolerance classes (the layer-2 law):
 
@@ -22,6 +23,11 @@ Tolerance classes (the layer-2 law):
   implementations are expected within ~2e-6 of each other (matmul
   reduction order differs per backend); the anchor rel is reported.
 
-The K223 half of the step-2 gate runs on the Sinter side against the
-same oracle/goldens (their `exl3_ref.c` fuses here per the charter).
-Verdict JSONs go to the owner ledgers per D0.5.
+The K223 half of the step-2 gate is `test_ref_vs_k223.py`: the Sinter
+scalar reference certifies against the same oracle and goldens on the
+real K223 sidecar (SNTEXL3, Mul1-only per the D0.1 support matrix) —
+CPU-only, so it runs on the consumer's own hardware. Note its chain
+cell is graded per consumer (the Sinter production path quantizes the
+input transform to binary16, so its band vs the float64 anchor is
+half-epsilon class, not the fleet's fp32 2e-6 class). Verdict JSONs go
+to the owner ledgers per D0.5.
