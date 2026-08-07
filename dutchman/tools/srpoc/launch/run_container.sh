@@ -17,7 +17,7 @@ MODEL=${MODEL:-/workspace/ds4flash-official}
 # capture-0731 is what the shipped 0731 packs were built from ([P] 2026-08-02);
 # the pre-0731 capture/ (Jul 28, old checkpoint) stays only for archaeology —
 # pointing tools at it silently changes every Hessian (C2 cell, [Y] 2026-08-07).
-CAPTURE=${CAPTURE:-/root/workspace/exl3-ab/capture-0731}
+CAPTURE=${CAPTURE:-/workspace/exl3-ab/capture-0731}
 WT=${WT:-/workspace/vllm-wt-exl3-delta}
 BASEPACK=${BASEPACK:-/root/moet-serve-0731/exl3-packs-ds4}
 DELTAPACK=${DELTAPACK:-/root/moet-serve-0731/exl3-sr-delta-0731}

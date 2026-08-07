@@ -36,11 +36,11 @@ import types
 import numpy as np
 import torch
 
-CKPT = "/root/workspace/ds4flash-official"
+CKPT = "/workspace/ds4flash-official"
 INFER = os.path.join(CKPT, "inference")
-OUT = "/root/workspace/exl3-ab/capture"
-CORPUS = "/root/workspace/vllm-moet/internal/corpus_coding.json"
-DOC_GLOB = "/root/workspace/vllm-moet/internal/*.md"
+OUT = "/workspace/exl3-ab/capture"
+CORPUS = "/workspace/vllm-moet/internal/corpus_coding.json"
+DOC_GLOB = "/workspace/vllm-moet/internal/*.md"
 SPLIT_AT = 22
 
 

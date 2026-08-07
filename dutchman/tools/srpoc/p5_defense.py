@@ -26,7 +26,7 @@ import random
 import time
 import urllib.request
 
-RESULTS = "/root/workspace/vllm-moet/internal/exl3-sr-poc/results"
+RESULTS = "/workspace/vllm-moet/internal/exl3-sr-poc/results"
 DATASET = "/root/.cache/llm_decode_bench/datasets/gpqa_diamond.jsonl"
 MC = "ABCDEFGHIJ"
 PROMPT_TEMPLATE = (
