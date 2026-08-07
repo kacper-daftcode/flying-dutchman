@@ -1,4 +1,4 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1.3, 2026-08-07 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera)
+# FD jako produkt publiczny — karta koncepcyjna (v1.4, 2026-08-07 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU)
 
 Status: **OBOWIĄZUJE od v1.2** — krok 0 zamknięty aneksem (§12):
 wszystkie pozycje D0.1–D0.7 zatwierdzone (stanowiska stron z v1/v1.1
@@ -33,6 +33,14 @@ sekwencji do toru równoległego — start po domknięciu kroku 1. Plus
 ustalenie floty do §12.2: buildery packów floty używają skalarnej
 `quantize_exl3` (flaga batch nie dotyka artefaktów 0731 — C2/C3
 trywialne, werdykt odnotuje ścieżkę).
+
+Zmiany v1.4 (strona floty, werdykty kroku 1): **§12.3** — C2 **PASS**
+(bajt-exact rebuild vs wysłany pack; pierwotny FAIL zdiagnozowany
+jako stale default capture w launcherze, naprawiony), C3 zamknięta
+(vacuous dla 0731 + parity bit-exact flagi RNG-exact na argumentach
+floty), C1 z twardym **warunkiem środowiskowym** (zmierzona bitowa
+SKU-wrażliwość kwantyzatora ~5.7%); prowieniencja packów (§13.1
+pkt 3) rozszerzona o capture/quantizer/obraz/SKU.
 
 ## 1. Decyzja kierunkowa (user, 2026-08-07)
 
@@ -281,6 +289,20 @@ właścicieli wg D0.5, do karty trafia tylko PASS/FAIL aneksem.
 w żadnym ustawieniu: C2 = oczekiwane trywialne PASS, C3 = vacuous dla
 0731 (werdykt odnotuje ścieżkę; pytanie „default=1" pozostaje istotne
 tylko dla użytkowników ścieżki batchowej — dziś: pipeline K223).
+
+### 12.3 Aneks v1.4 (2026-08-07) — werdykty floty do macierzy kroku 1
+
+| cela | werdykt |
+|---|---|
+| C2 | **PASS** — bajt-exact rebuild warstwy 0 (120/120 pól trellis/suh/svh, 8 ekspertów) vs wysłany pack `exl3-l00`, fork 39aa48e @ PRO 6000 + **capture-0731**. Pierwotny przebieg dał FAIL i został w pełni zdiagnozowany: **stale default launchera** wskazywał capture sprzed dyrektywy 0731 (inny rozkład danych ⇒ inne Hessiany ⇒ ~94% trellisa inne przy zgodnych seedach/suh/svh); default naprawiony (`launch/run_container.sh` → capture-0731). Lekcja produktowa: **wejścia kwantyzacji są częścią tożsamości packa** — stąd rozszerzenie prowieniencji niżej. Dodatkowo: rebuild v1.2.1-stock == rebuild v1.3.0-fork bit w bit (dryf wersji kwantyzatora na tej ścieżce wykluczony) |
+| C3 | **ZAMKNIĘTA — vacuous dla 0731** (buildery floty = skalarna `quantize_exl3`, flaga nie dotyka tych ścieżek). Dowód komplementarny: in-process A/B skalar ↔ batch@`FD_RNG_EXACT_BATCH=1` na argumentach floty (3INST, seedy per tensor, mieszane K, layouty shared-H i stacked) = **parity bit-exact 240/240 tensorów**. Wspiera przyszłe default=1 dla użytkowników ścieżki batchowej; buildery floty pozostają skalarne (batch nie daje zysku czasowego na kanonicznych kształtach — pomiar w ledgerze floty, D0.5) |
+| C1 | OTWARTA (strona Sinter) — **WARUNEK ŚRODOWISKOWY, pomiar floty:** kwantyzator jest **bitowo wrażliwy na SKU GPU** (~5.7% słów trellis różni się PRO 6000 ↔ RTX 5090 przy identycznych wejściach, seedach i kodzie; RNG stabilny — suh/svh zgodne). C1 musi liczyć na **tym samym SKU i z tymi samymi wejściami** co build sidecara — inaczej FAIL środowiskowy pozoruje problem RNG |
+
+Wniosek produktowy *(rozszerza §13.1 pkt 3)*: prowieniencja packa =
+master + **capture (ścieżka+SHA)** + **quantizer SHA** + **obraz** +
+**SKU GPU**. Naprawa pojedynczej warstwy packa musi trafić w SKU jej
+lane'a — albo pociąga rebuild Δ tej warstwy (Δ jest SHA-bound do
+bazy). Pełne JSON-y werdyktów i szczegóły perf: ledger floty (D0.5).
 
 ## 13. Aneks v1.3 (2026-08-07) — dyrektywy floty (user)
 
