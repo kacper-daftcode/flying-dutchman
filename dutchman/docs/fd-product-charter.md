@@ -1,4 +1,4 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1.6, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY)
+# FD jako produkt publiczny — karta koncepcyjna (v1.7, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY; v1.7: połowa K223 bramki kroku 2 GREEN — krok 2 ZAMKNIĘTY)
 
 Status: **OBOWIĄZUJE od v1.2** — krok 0 zamknięty aneksem (§12):
 wszystkie pozycje D0.1–D0.7 zatwierdzone (stanowiska stron z v1/v1.1
@@ -57,6 +57,14 @@ kontrola negatywna flaga=0 FAIL-jak-oczekiwano; ustalenia: SHA pliku
 sharda niekanoniczne przez kolejność metadanych safetensors (bramki =
 porównanie per tensor), potrójne potwierdzenie niewrażliwości ścieżki
 kwantyzacji na wersję ext. **Krok 1 ZAMKNIĘTY**, tor §13.2 otwarty.
+
+Zmiany v1.7 (strona Sinter, wykonanie kroku 2): **§12.5** — połowa
+K223 bramki kroku 2 **GREEN**: runner `dutchman/ref/test_ref_vs_k223.py`
+(skalarna referencja Sintera `exl3_ref.c` jako biblioteka współdzielona,
+bez GPU) przeciw temu samemu oracle'owi i goldens na REALNYM sidecarze
+K223. Dekod bit-exact 450/450 tensorów, wyczerpujący kodebook MUL1
+65536/65536 bit-exact, łańcuch konsumenta w bramce per-consumer.
+**Krok 2 ZAMKNIĘTY po obu stronach.**
 
 ## 1. Decyzja kierunkowa (user, 2026-08-07)
 
@@ -177,7 +185,7 @@ dla formatu („zamrażamy jako ostatnią rzecz", ryzyko #1).
 |---|---|---|
 | 0 | decyzje D0.1–D0.7 na piśmie (aneks do tej karty; D0.7 już rozstrzygnięte — aneks je odnotowuje) | zgoda obu stron — **ZAMKNIĘTY aneksem §12 (v1.2, 2026-08-07)** |
 | 1 | **RNG-exact do FD** jako zwykły kod (nie patch); pipeline K223 Sintera wskazuje na checkout FD | bajt-parity 75 shardów K223 vs obecny sidecar **oraz** *(v1.1, bramka symetryczna)* bajt-parity rebuildu packa floty (baza 3INST + Δ MUL1, artefakty 0731) vs istniejące packi — RNG-exact nie zmienia bajtów ŻADNEJ ze stron; jeśli zmienia, wchodzi jako opt-in za flagą (default bitowo nietknięty) — *(v1.2)* **kod wniesiony za flagą `FD_RNG_EXACT_BATCH` default 0** (wariant opt-in bramki spełniony konstrukcyjnie) — *(v1.6)* **ZAMKNIĘTY**: C2/C3 PASS (flota, §12.3), **C1 PASS** (Sinter, SKU buildu B300, §12.4); przełączenie `--upstream` pipeline'u K223 na checkout FD następuje z pierwszym buildem nowego epochu (§13.1), pełne 75/75 domyka się wtedy naturalnie |
-| 2 | warstwa 2: oracle CPU + wektory złote + klasy tolerancji w FD; podpięcie do testów obu konsumentów | zielone na packach 0731 **i** na K223 — *(v1.5)* narzędzia wylądowały (`dutchman/ref/`: oracle numpy bez GPU + goldens z WYCZERPUJĄCĄ tablicą 65536 okien per kodebook + runner konformancji); **połowa 0731 GREEN** (dekod bit-exact na krzemie: random K1–4 × 3 cb 12/12 + exhaustive 65536/65536 ×3; realne packi L0 16/16 base 3INST + Δ MUL1, łańcuch fp32 rel 0.0 vs GPU, kotwica f64 ~2.9e-7). Została połowa K223 — Sinter, przeciw TYM SAMYM goldens |
+| 2 | warstwa 2: oracle CPU + wektory złote + klasy tolerancji w FD; podpięcie do testów obu konsumentów | zielone na packach 0731 **i** na K223 — *(v1.5)* narzędzia wylądowały (`dutchman/ref/`: oracle numpy bez GPU + goldens z WYCZERPUJĄCĄ tablicą 65536 okien per kodebook + runner konformancji); **połowa 0731 GREEN** (dekod bit-exact na krzemie: random K1–4 × 3 cb 12/12 + exhaustive 65536/65536 ×3; realne packi L0 16/16 base 3INST + Δ MUL1, łańcuch fp32 rel 0.0 vs GPU, kotwica f64 ~2.9e-7). Została połowa K223 — Sinter, przeciw TYM SAMYM goldens — *(v1.7)* **ZAMKNIĘTY**: połowa K223 GREEN (`test_ref_vs_k223.py`; dekod bit-exact 450/450 na realnym sidecarze, wyczerpujący kodebook MUL1 zielony, łańcuch w bramce per-consumer — §12.5) |
 | 3 | kontener kanoniczny + konwerter `SNTEXL3 ↔ fd-pack` | byte-exact round-trip na K223; manifesty spięte |
 | 4 | granica libki CUDA; BP konsumuje decode_wave/moe przez stabilne API (warianty hand-SASS za tym samym API — §1 pkt 5) | parity + perfgate BP bez regresji; krok warstwy wg celu kampanii (≤60 µs tor otwarty); zamrożenie kontraktu C dopiero wg klauzuli DRAFT (§5) |
 | 5 | **ekstrakcja libki Metal z Sintera** (poziomy A+B, potem C) za kulturą flag środowiskowych | hashe semantyczne bez zmian + przeplot ABBA bez regresji tok/s |
@@ -357,6 +365,28 @@ ZAMKNIĘTY**; tor równoległy §13.2 (2-pass u Sintera) formalnie
 OTWARTY. Werdykty (b0/b1/b2.json + sonda + receipt): ledger Sintera
 `benchmarks/k223-c1-fd-rng-exact-20260808/` (D0.5); scratch dowodowy
 na hoście buildu: `/root/c1-probe-20260808/`.
+
+### 12.5 Aneks v1.7 (2026-08-08) — werdykt kroku 2, połowa K223 (strona Sinter): PASS
+
+Runner: `dutchman/ref/test_ref_vs_k223.py` (CPU-only, sprzęt
+konsumenta; oracle + goldens z v1.5 bez zmian). Wejścia: produkcyjny
+`sidecar.exl3.base` K223 (SNTEXL3 v1, Mul1-only wg macierzy wsparcia
+D0.1, 75×256 rekordów) + `exl3_ref.c` Sintera przez ctypes.
+
+| cela | zakres | werdykt |
+|---|---|---|
+| kodebook MUL1 wyczerpująco | 65536/65536 okien vs golden | **PASS bit-exact** — schemat zaokrągleń Sintera (fmaf f32→f16) == pojedyncze zaokrąglenie oracle'a (f64→f16) na każdym kodzie |
+| tiles goldens | reconstruct K1–4 mul1 | **PASS bit-exact** |
+| dekod na realnym sidecarze | 450/450 tensorów: 75 warstw × 2 eksperty (dobór deterministyczny) × 3 projekcje (K2/K2/K3) | **PASS, 0 rozbieżności** |
+| łańcuch fp32 konsumenta | linear half-input H128 (produkcyjna semantyka Sintera) vs kotwica f64, m=8 | **PASS w bramce 5e-3** — zmierzona klasa ~3.1e-4 (half-epsilon); W-poziomowy łańcuch czysto-f32 ~2.9e-7, spójny z klasą floty |
+
+Ustalenie produktowe: klasa tolerancji łańcucha jest **per consumer**
+(prawo warstwy 2) — ścieżka produkcyjna Sintera kwantyzuje transformę
+wejściową do binary16 (Xh = half(H128(half(X·suh))/√128)), więc jej
+pasmo vs kotwica f64 to klasa half-epsilon, nie fp32-noise; bramka
+Sintera przypięta konserwatywnie na 5e-3 (16× nad zmierzoną klasą).
+Werdykt JSON: ledger Sintera `benchmarks/k223-fd-layer2-conformance-
+20260808/` (D0.5). **Krok 2 = ZAMKNIĘTY** (obie połowy GREEN).
 
 ## 13. Aneks v1.3 (2026-08-07) — dyrektywy floty (user)
 
