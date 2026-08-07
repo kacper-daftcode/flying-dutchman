@@ -1,4 +1,4 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1.2, 2026-08-07 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty)
+# FD jako produkt publiczny — karta koncepcyjna (v1.3, 2026-08-07 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera)
 
 Status: **OBOWIĄZUJE od v1.2** — krok 0 zamknięty aneksem (§12):
 wszystkie pozycje D0.1–D0.7 zatwierdzone (stanowiska stron z v1/v1.1
@@ -22,6 +22,17 @@ krok 0; **kod kroku 1 wniesiony** — RNG-exact w
 symetryczna bramka spełniona konstrukcyjnie po stronie floty,
 certyfikacja parity wg macierzy w §12.2); `AGENTS.md` zaktualizowany
 wg D0.6 (Sinter trzecią stroną kontraktu, tiebreaker usera).
+
+Zmiany v1.3 (strona floty, dyrektywy usera): **aneks §13** — (1)
+polityka masterów kwantyzacji: packi z pełnego oficjalnego checkpointu
+(BF16/FP8), nie z eksportów NVFP4, wszędzie gdzie pełny master
+istnieje (GLM-5.2 → master FP8); oczekiwanie „~4 bpw baza+Δ > NVFP4"
+jako cela certyfikacyjna; pole master w manifeście packa (krok 3);
+(2) krok 6 (2-pass baza+Δ+gate+replay u Sintera) wyciągnięty z końca
+sekwencji do toru równoległego — start po domknięciu kroku 1. Plus
+ustalenie floty do §12.2: buildery packów floty używają skalarnej
+`quantize_exl3` (flaga batch nie dotyka artefaktów 0731 — C2/C3
+trywialne, werdykt odnotuje ścieżkę).
 
 ## 1. Decyzja kierunkowa (user, 2026-08-07)
 
@@ -91,7 +102,7 @@ wg D0.6 (Sinter trzecią stroną kontraktu, tiebreaker usera).
 | 1 | **Format** | spec packa, kontener, manifesty SHA, profile rungów/kodebooków per projekcja, semantyka sumy base+Δ (pre-SwiGLU) | **zamrożony, wersjonowany**; zmiany = nowa wersja spec |
 | 2 | **Referencja CPU + konformancja** | oracle CPU (fuzja sinterowego `exl3_ref.c` i łańcucha `reconstruct → had_r_128 → hgemm`), wektory złote dla OBU kodebooków, klasy tolerancji z `parity_kernels.py` (bit-exact / ≤2e-3 rel / band) | stabilne; rozszerzane addytywnie |
 | 3 | **Libki kernelowe** | CUDA — dwie linie za jednym API *(v1.1, §1 pkt 5)*: **C++/ext** (decode_wave, moe_dual, gemm/mgemm po przeoraniu — referencyjna, przenośna) i **hand-SASS SM120** (cubit × blackwell-isa — wydajnościowa, siła produktu); **Metal: kernele wyekstrahowane z Sintera** (`exl3_metal*.h`) | wolna orka; bramką konformancja + perfgate per platforma; linia SASS dodatkowo sassdiff (przejrzany listing — definicja DONE z D0.4) |
-| 4 | **Toolchain CUDA** | kwantyzator z **wchłoniętym RNG-exact** (przestaje być patchem), builderzy packów, D3, REAP, walidatory | narzędziowy; CLI stabilne, wnętrze wolne |
+| 4 | **Toolchain CUDA** | kwantyzator z **wchłoniętym RNG-exact** (przestaje być patchem), builderzy packów, D3, REAP, walidatory; *(v1.3)* polityka masterów kwantyzacji — §13.1 | narzędziowy; CLI stabilne, wnętrze wolne |
 
 ## 4. Granica libka / konsument
 
@@ -146,7 +157,7 @@ dla formatu („zamrażamy jako ostatnią rzecz", ryzyko #1).
 | 3 | kontener kanoniczny + konwerter `SNTEXL3 ↔ fd-pack` | byte-exact round-trip na K223; manifesty spięte |
 | 4 | granica libki CUDA; BP konsumuje decode_wave/moe przez stabilne API (warianty hand-SASS za tym samym API — §1 pkt 5) | parity + perfgate BP bez regresji; krok warstwy wg celu kampanii (≤60 µs tor otwarty); zamrożenie kontraktu C dopiero wg klauzuli DRAFT (§5) |
 | 5 | **ekstrakcja libki Metal z Sintera** (poziomy A+B, potem C) za kulturą flag środowiskowych | hashe semantyczne bez zmian + przeplot ABBA bez regresji tok/s |
-| 6 | base+Δ+gate+replay w Sinterze na formacie FD i krzywych D3 (decyzja D0.1 determinuje wariant) | standardowe bramki jakości obu stron |
+| 6 | base+Δ+gate+replay w Sinterze na formacie FD i krzywych D3 (decyzja D0.1 determinuje wariant) — *(v1.3)* wyciągnięty do TORU RÓWNOLEGŁEGO: start po domknięciu kroku 1, bez czekania na 3–5 (§13.2) | standardowe bramki jakości obu stron |
 
 Kroki 1–3 są tanie i niezależne od orki kernelowej; kampania
 decode-wave (cel ≤60 µs) i sinterowy M3 (two-phase + indirect
@@ -262,3 +273,57 @@ wznowiony przy losowaniu `sv`).
 Po C1 PASS pipeline K223 Sintera przełącza `--upstream` na checkout
 FD (domknięcie kroku 1); werdykty C1–C3 wpisują się w ledgery
 właścicieli wg D0.5, do karty trafia tylko PASS/FAIL aneksem.
+
+*(v1.3, ustalenie floty do macierzy)* Buildery packów floty
+(`build_base_pack.py`, `build_delta_pack.py`) wołają **skalarną**
+`quantize_exl3` — `FD_RNG_EXACT_BATCH` dotyka wyłącznie
+`quantize_exl3_batch`, więc bajty artefaktów 0731 nie zależą od flagi
+w żadnym ustawieniu: C2 = oczekiwane trywialne PASS, C3 = vacuous dla
+0731 (werdykt odnotuje ścieżkę; pytanie „default=1" pozostaje istotne
+tylko dla użytkowników ścieżki batchowej — dziś: pipeline K223).
+
+## 13. Aneks v1.3 (2026-08-07) — dyrektywy floty (user)
+
+### 13.1 Polityka masterów kwantyzacji — „pełny model, nie NVFP4"
+
+1. **Master packa = najwyższa dostępna precyzja oficjalnego
+   checkpointu** (BF16/FP8 — „pełny model"). Eksporty wtórne (modelopt
+   NVFP4) NIE są masterem, jeśli istnieje pełniejszy oficjalny
+   artefakt: dla **GLM-5.2 master = oficjalny FP8**, nie
+   GLM-5.2-NVFP4. Checkpointy istniejące wyłącznie jako NVFP4 (np.
+   Kimi-K2.7-Code-NVFP4) zachowują eksport jako master z konieczności.
+2. Uzasadnienie: kwantyzacja z eksportu NVFP4 SKŁADA dwa błędy (e2m1
+   block-16 → trellis). Trellis z pełnego mastera na promowanym
+   ekspercie ~4.0 bpw (baza+Δ) **powinien pobić NVFP4 jakościowo — i
+   to jest oczekiwanie do CERTYFIKACJI, nie założenie**: cela
+   porównawcza „EXL3-z-mastera vs REAL NVFP4 vs EXL3-z-NVFP4" na
+   istniejących rigach (Qwen3.6: rozszerzenie werdyktu R_QWEN36_NVFP4
+   o ramię z mastera BF16; Moonlight: rig BF16-master + komparator
+   fp4cast mierzy dokładnie to; GLM: przy pierwszym rebuildzie z
+   mastera FP8). Werdykty do ledgerów wg D0.5.
+3. Provenance: manifest packa dostaje pole **master** (ścieżka + SHA +
+   dtype źródła) — wchodzi do spec kontenera w kroku 3; konsumenci
+   widzą, z czego pack powstał.
+4. Zakres: polityka dotyczy NOWYCH buildów obu stron (po stronie
+   Sintera: rebuidy K223 po przejściu pipeline'u na checkout FD).
+   **Nie zmienia C1** — parity certyfikuje reprodukcję ISTNIEJĄCYCH
+   artefaktów z ich ówczesnym masterem; polityka rządzi przyszłymi.
+
+### 13.2 Priorytet: Sinter przechodzi na 2-pass (baza+Δ) TERAZ, nie na końcu
+
+1. Krok 6 przestaje być końcówką sekwencji: **tor równoległy** ze
+   startem po domknięciu kroku 1 (pipeline K223 na checkout FD), bez
+   czekania na kroki 3–5; warstwę 2 (konformancję) konsumuje, gdy ta
+   wyląduje.
+2. Na starcie toru: decyzja profilu bazy wg D0.1 (Mul1-base vs
+   3INST-base — dla 3INST Metal dopisuje dekod, jak zadeklarowano w
+   D0.1) i przeliczenie krzywych D3 dla wybranego profilu (ryzyko #4).
+   Dwutier Sintera (base + high-K4 + gate + replay, dziś uśpiony)
+   reaktywuje się na formacie FD zamiast na własnym.
+3. Uzasadnienie: wartość architektury (jakość ~4 bpw przy dekodzie
+   klasy 2-bit, fail-closed gate/replay) materializuje się u Sintera
+   dopiero na 2-pass; każdy miesiąc na single-pass K223 to artefakty
+   i ścieżki, które potem trzeba utrzymywać wstecznie. Polityka 13.1
+   gra z tym w parze: docelowe packi Sintera = pełny master + baza+Δ
+   na krzywych D3.
+4. Bramki jakościowe bez zmian (standardowe obu stron, §7 krok 6).
