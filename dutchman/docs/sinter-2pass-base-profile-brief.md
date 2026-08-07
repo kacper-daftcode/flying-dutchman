@@ -1,10 +1,11 @@
 # Brief strony Sinter — profil bazy toru §13.2: Mul1-base vs 3INST-base (2026-08-08)
 
-Status: WEJŚCIE do decyzji aneksowej karty (`fd-product-charter.md`
-D0.1-wariant dla kroku 6 / toru §13.2). Nie zawiera decyzji — zawiera
-wycenę obu opcji, rekomendację strony Sinter i bramkę dowodową przed
-aneksem (**wykonana 2026-08-08, werdykt GO — §7**). Liczby Sintera
-pochodzą z ledgera Sintera (D0.5); liczby floty cytowane z karty §2.
+Status: **ROZSTRZYGNIĘTE dyrektywą usera 2026-08-08 — aneks v1.8
+karty (§14): baza 3INST (2,2,1) + Δ MUL1 (2,2,3), pełna konwergencja
+z profilem floty.** Poniżej zapis negocjacyjny: wycena obu opcji,
+rekomendacja strony Sinter i bramka dowodowa (wykonana, werdykt GO —
+§7). Liczby Sintera pochodzą z ledgera Sintera (D0.5); liczby floty
+cytowane z karty §2.
 
 ## 1. Przedmiot decyzji
 
