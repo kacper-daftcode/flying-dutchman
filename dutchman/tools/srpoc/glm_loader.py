@@ -89,7 +89,10 @@ def provenance(extra: dict | None = None) -> dict:
                 h.update(b)
         return h.hexdigest()
 
-    q_sha = subprocess.run(
+    # FD_SHA env wins: on a worktree mount the .git FILE points at the
+    # unmounted parent repo, so in-container git cannot resolve HEAD
+    # (the 2026-08-08 GLM build recorded "unknown" and needed a backfill)
+    q_sha = os.environ.get("FD_SHA", "") or subprocess.run(
         ["git", "-C", os.environ.get("EXL3_REPO", "/fd"), "rev-parse",
          "HEAD"], capture_output=True, text=True).stdout.strip()
     prov = dict(
