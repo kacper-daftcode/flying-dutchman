@@ -14,6 +14,9 @@ same committed goldens the fleet half uses:
                proves the two schedules agree on every code)
   0b tiles     C reconstruct vs golden/tiles_k{1..4}_mul1     BIT-EXACT
   0c chain     C linear (m=8, seeded X) vs X @ golden ref64   band
+  0d..0f       the same three cells for the 3INST (cb0) codebook —
+               run when the reference library exports the cb0 surface
+               (charter v1.8 base profile; older libraries skip)
   1  decode    C reconstruct vs oracle reconstruct on every
                sampled real K223 tensor (K2 gate/up, K3 down) BIT-EXACT
   2  chain     C linear f32 (the production half-input H128
@@ -150,46 +153,71 @@ class SinterRef:
         lib = ctypes.CDLL(lib_path)
         u16p = ctypes.POINTER(ctypes.c_uint16)
         f32p = ctypes.POINTER(ctypes.c_float)
-        lib.inf_exl3_ref_mul1_f16.restype = ctypes.c_uint16
-        lib.inf_exl3_ref_mul1_f16.argtypes = [ctypes.c_uint16]
-        lib.inf_exl3_ref_reconstruct_mul1_f16.restype = ctypes.c_int
-        lib.inf_exl3_ref_reconstruct_mul1_f16.argtypes = [
-            u16p, ctypes.c_size_t, u16p, ctypes.c_size_t,
-            ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint]
-        lib.inf_exl3_ref_linear_mul1_f32.restype = ctypes.c_int
-        lib.inf_exl3_ref_linear_mul1_f32.argtypes = [
-            f32p, ctypes.c_size_t, u16p, ctypes.c_size_t,
-            ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
-            u16p, ctypes.c_size_t, ctypes.c_uint,
-            u16p, ctypes.c_size_t, u16p, ctypes.c_size_t]
         self.lib = lib
         self.u16p = u16p
         self.f32p = f32p
+        self._decode = {}
+        self._reconstruct = {}
+        self._linear = {}
+        for cb_name in ("mul1", "3inst"):
+            try:
+                decode = getattr(lib, f"inf_exl3_ref_{cb_name}_f16")
+                reconstruct = getattr(
+                    lib, f"inf_exl3_ref_reconstruct_{cb_name}_f16")
+                linear = getattr(lib, f"inf_exl3_ref_linear_{cb_name}_f32")
+            except AttributeError:
+                continue
+            decode.restype = ctypes.c_uint16
+            decode.argtypes = [ctypes.c_uint16]
+            reconstruct.restype = ctypes.c_int
+            reconstruct.argtypes = [
+                u16p, ctypes.c_size_t, u16p, ctypes.c_size_t,
+                ctypes.c_size_t, ctypes.c_size_t, ctypes.c_uint]
+            linear.restype = ctypes.c_int
+            linear.argtypes = [
+                f32p, ctypes.c_size_t, u16p, ctypes.c_size_t,
+                ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+                u16p, ctypes.c_size_t, ctypes.c_uint,
+                u16p, ctypes.c_size_t, u16p, ctypes.c_size_t]
+            self._decode[cb_name] = decode
+            self._reconstruct[cb_name] = reconstruct
+            self._linear[cb_name] = linear
+        if "mul1" not in self._decode:
+            raise RuntimeError(f"{lib_path} exports no Mul1 reference")
+
+    def codebooks(self):
+        return sorted(self._decode)
 
     def _u16(self, array: np.ndarray):
         return array.ctypes.data_as(self.u16p)
 
-    def mul1_table(self) -> np.ndarray:
+    def decode_table(self, cb_name: str = "mul1") -> np.ndarray:
         out = np.empty(65536, dtype=np.uint16)
-        fn = self.lib.inf_exl3_ref_mul1_f16
+        fn = self._decode[cb_name]
         for state in range(65536):
             out[state] = fn(state)
         return out
 
-    def reconstruct(self, trellis: np.ndarray, K: int) -> np.ndarray:
+    def mul1_table(self) -> np.ndarray:
+        return self.decode_table("mul1")
+
+    def reconstruct(self, trellis: np.ndarray, K: int,
+                    cb_name: str = "mul1") -> np.ndarray:
         R, C, S = trellis.shape
         assert S == 16 * K
         k, n = R * 16, C * 16
         words = np.ascontiguousarray(trellis.reshape(-1)).view(np.uint16)
         out = np.empty(k * n, dtype=np.uint16)
-        ok = self.lib.inf_exl3_ref_reconstruct_mul1_f16(
+        ok = self._reconstruct[cb_name](
             self._u16(out), out.size, self._u16(words), words.size, k, n, K)
         if not ok:
-            raise RuntimeError("inf_exl3_ref_reconstruct_mul1_f16 rejected")
+            raise RuntimeError(
+                f"inf_exl3_ref_reconstruct_{cb_name}_f16 rejected")
         return out.reshape(k, n).view(np.float16)
 
     def linear(self, x16: np.ndarray, trellis: np.ndarray, K: int,
-               suh: np.ndarray, svh: np.ndarray) -> np.ndarray:
+               suh: np.ndarray, svh: np.ndarray,
+               cb_name: str = "mul1") -> np.ndarray:
         m, k = x16.shape
         R, C, S = trellis.shape
         assert S == 16 * K and R * 16 == k
@@ -199,13 +227,13 @@ class SinterRef:
         suh16 = np.ascontiguousarray(suh).view(np.uint16)
         svh16 = np.ascontiguousarray(svh).view(np.uint16)
         out = np.empty(m * n, dtype=np.float32)
-        ok = self.lib.inf_exl3_ref_linear_mul1_f32(
+        ok = self._linear[cb_name](
             out.ctypes.data_as(self.f32p), out.size,
             self._u16(xin), xin.size, m, k, n,
             self._u16(words), words.size, K,
             self._u16(suh16), suh16.size, self._u16(svh16), svh16.size)
         if not ok:
-            raise RuntimeError("inf_exl3_ref_linear_mul1_f32 rejected")
+            raise RuntimeError(f"inf_exl3_ref_linear_{cb_name}_f32 rejected")
         return out.reshape(m, n)
 
 
@@ -234,24 +262,26 @@ def seeded_x(layer: int, expert: int, proj: int, k: int) -> np.ndarray:
 
 def golden_cells(ref: SinterRef, chain_gate: float) -> dict:
     cells = {}
-    z = np.load(os.path.join(GOLDEN, "codebook_mul1.npz"))
-    table = ref.mul1_table()
-    cells["codebook_mul1_exhaustive"] = bit_exact_nanclass(
-        table.view(np.float16), z["bits"].view(np.float16))
-    for K in (1, 2, 3, 4):
-        z = np.load(os.path.join(GOLDEN, f"tiles_k{K}_mul1.npz"))
-        got = ref.reconstruct(z["trellis"], K)
-        cells[f"tiles_k{K}_mul1"] = bit_exact_nanclass(
-            got, z["bits"].view(np.float16))
-        z = np.load(os.path.join(GOLDEN, f"chain_k{K}_mul1.npz"))
-        x = seeded_x(0, 0, K, z["ref64"].shape[0])
-        y_ours = ref.linear(x, z["trellis"], K, z["suh"], z["svh"])
-        y64 = x.astype(np.float64) @ z["ref64"]
-        rel = rel_band(y_ours.astype(np.float64), y64)
-        cells[f"chain_k{K}_mul1"] = {
-            "rel_linear_vs_anchor64": rel,
-            "golden_rel32": float(z["rel32"]),
-            "pass": bool(rel <= chain_gate)}
+    for cb_name in ref.codebooks():
+        z = np.load(os.path.join(GOLDEN, f"codebook_{cb_name}.npz"))
+        table = ref.decode_table(cb_name)
+        cells[f"codebook_{cb_name}_exhaustive"] = bit_exact_nanclass(
+            table.view(np.float16), z["bits"].view(np.float16))
+        for K in (1, 2, 3, 4):
+            z = np.load(os.path.join(GOLDEN, f"tiles_k{K}_{cb_name}.npz"))
+            got = ref.reconstruct(z["trellis"], K, cb_name)
+            cells[f"tiles_k{K}_{cb_name}"] = bit_exact_nanclass(
+                got, z["bits"].view(np.float16))
+            z = np.load(os.path.join(GOLDEN, f"chain_k{K}_{cb_name}.npz"))
+            x = seeded_x(0, 0, K, z["ref64"].shape[0])
+            y_ours = ref.linear(x, z["trellis"], K, z["suh"], z["svh"],
+                                cb_name)
+            y64 = x.astype(np.float64) @ z["ref64"]
+            rel = rel_band(y_ours.astype(np.float64), y64)
+            cells[f"chain_k{K}_{cb_name}"] = {
+                "rel_linear_vs_anchor64": rel,
+                "golden_rel32": float(z["rel32"]),
+                "pass": bool(rel <= chain_gate)}
     return cells
 
 

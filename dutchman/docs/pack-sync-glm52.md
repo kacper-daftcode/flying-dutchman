@@ -1,7 +1,8 @@
 # GLM-5.2 EXL3 packs — internal sync note for Sinter (2026-08-08)
 
 Fleet → Sinter distribution of the first §13.1-policy pack set (full
-FP8 master, cell verdict PASS — charter v1.8, annex 13.1a). Numbers
+FP8 master, cell verdict PASS — charter annex 13.1a, v1.9 after the
+concurrent-v1.8 merge). Numbers
 live in the fleet ledger per D0.5; this note is the artifact contract:
 what exists, how it is laid out, how to verify a copy byte-for-byte.
 
@@ -75,7 +76,7 @@ exl3-l{NN}.safetensors`.
 
 ## 5. Cell verdict pointer
 
-Charter v1.8 annex 13.1a: shipped packs measure **1.85× below the
+Charter annex 13.1a (v1.9): shipped packs measure **1.85× below the
 official NVFP4** (block rel-RMS geomean, 4.0 vs 4.5 bpw, offline
 methodology of the Qwen3.6 cell). Full tables:
 fleet ledger + `exl3-sr-poc/results/glm52_grid_L{5,40,74}.json`.

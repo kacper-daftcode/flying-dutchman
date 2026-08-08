@@ -1,4 +1,4 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1.8, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY; v1.7: połowa K223 bramki kroku 2 GREEN — krok 2 ZAMKNIĘTY; v1.8: cela §13.1 dla GLM-5.2 PASS — pierwsze packi z pełnego mastera, 1.85× poniżej NVFP4)
+# FD jako produkt publiczny — karta koncepcyjna (v1.9, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY; v1.7: połowa K223 bramki kroku 2 GREEN — krok 2 ZAMKNIĘTY; v1.8: dyrektywa usera — profil toru §13.2: baza 3INST (2,2,1) + Δ MUL1 (2,2,3), konwergencja z flotą; v1.9: cela §13.1 dla GLM-5.2 PASS — pierwsze packi z pełnego mastera, 1.85× poniżej NVFP4; NB: v1.8/v1.9 powstały równolegle po obu stronach — numeracja scalona merge'em wg kolejności na origin)
 
 Status: **OBOWIĄZUJE od v1.2** — krok 0 zamknięty aneksem (§12):
 wszystkie pozycje D0.1–D0.7 zatwierdzone (stanowiska stron z v1/v1.1
@@ -65,6 +65,16 @@ bez GPU) przeciw temu samemu oracle'owi i goldens na REALNYM sidecarze
 K223. Dekod bit-exact 450/450 tensorów, wyczerpujący kodebook MUL1
 65536/65536 bit-exact, łańcuch konsumenta w bramce per-consumer.
 **Krok 2 ZAMKNIĘTY po obu stronach.**
+
+Zmiany v1.8 (dyrektywa usera): **§14** — profil toru §13.2
+rozstrzygnięty: **baza 3INST (2,2,1) + Δ MUL1 (2,2,3)** — pełna
+konwergencja z profilem floty (opcja B briefu
+`sinter-2pass-base-profile-brief.md`; bramka dowodowa GO — naiwny
+arytmetyczny 3INST szybszy od produkcyjnego MUL1 na Metalu, semantyka
+certyfikowana goldens 65536/65536). Macierz wsparcia D0.1
+zaktualizowana (produkcyjny dekod 3INST na Metalu otwarty jako zadanie
+toru), krzywe D3 adoptowane bez przeliczenia — ryzyko #4 zamknięte dla
+tego profilu.
 
 ## 1. Decyzja kierunkowa (user, 2026-08-07)
 
@@ -189,7 +199,7 @@ dla formatu („zamrażamy jako ostatnią rzecz", ryzyko #1).
 | 3 | kontener kanoniczny + konwerter `SNTEXL3 ↔ fd-pack` | byte-exact round-trip na K223; manifesty spięte |
 | 4 | granica libki CUDA; BP konsumuje decode_wave/moe przez stabilne API (warianty hand-SASS za tym samym API — §1 pkt 5) | parity + perfgate BP bez regresji; krok warstwy wg celu kampanii (≤60 µs tor otwarty); zamrożenie kontraktu C dopiero wg klauzuli DRAFT (§5) |
 | 5 | **ekstrakcja libki Metal z Sintera** (poziomy A+B, potem C) za kulturą flag środowiskowych | hashe semantyczne bez zmian + przeplot ABBA bez regresji tok/s |
-| 6 | base+Δ+gate+replay w Sinterze na formacie FD i krzywych D3 (decyzja D0.1 determinuje wariant) — *(v1.3)* wyciągnięty do TORU RÓWNOLEGŁEGO: start po domknięciu kroku 1, bez czekania na 3–5 (§13.2) | standardowe bramki jakości obu stron |
+| 6 | base+Δ+gate+replay w Sinterze na formacie FD i krzywych D3 (decyzja D0.1 determinuje wariant) — *(v1.3)* wyciągnięty do TORU RÓWNOLEGŁEGO: start po domknięciu kroku 1, bez czekania na 3–5 (§13.2) — *(v1.8)* wariant rozstrzygnięty dyrektywą usera: baza 3INST (2,2,1) + Δ MUL1 (2,2,3), profil floty (§14) | standardowe bramki jakości obu stron |
 
 Kroki 1–3 są tanie i niezależne od orki kernelowej; kampania
 decode-wave (cel ≤60 µs) i sinterowy M3 (two-phase + indirect
@@ -280,7 +290,7 @@ D0.7 (§1 pkt 5) i autoryzacja wykonania od usera (2026-08-07,
 
 | # | decyzja obowiązująca |
 |---|---|
-| D0.1 | **(a)** — 3INST i MUL1 pierwszoklasowe w spec, per-strumień; macierz wsparcia backendów deklarowana jawnie (stan startowy — CUDA: 3INST+MUL1; Metal: MUL1, 3INST planowany przy kroku 6). Spec nigdy nie wymusza rekwantyzacji istniejących artefaktów. Krzywe D3 przeliczane per profil dopiero w kroku 6 |
+| D0.1 | **(a)** — 3INST i MUL1 pierwszoklasowe w spec, per-strumień; macierz wsparcia backendów deklarowana jawnie (stan startowy — CUDA: 3INST+MUL1; Metal: MUL1, 3INST planowany przy kroku 6). Spec nigdy nie wymusza rekwantyzacji istniejących artefaktów. Krzywe D3 przeliczane per profil dopiero w kroku 6 — *(v1.8)* macierz zaktualizowana: Metal 3INST semantyka certyfikowana (probe GREEN vs goldens), produkcyjny dekod otwarty w torze §13.2; krzywe D3 adoptowane bez przeliczenia (§14) |
 | D0.2 | **(a)** — kontener FD kanoniczny; receipty/atestacje Sintera warstwą provenance NAD kontenerem; byte-exact konwerter `SNTEXL3 ↔ fd-pack` jest bramką kroku 3; opcja (c) tylko jeśli (a) nie wyrazi wymagań provenance (decyzja aneksem) |
 | D0.3 | wydzielenie układu produktowego `fd/{format,ref,kernels/{cuda,metal},tools}` przy publikacji (nazewnictwo finalne = aneks przy kroku publikacji); `dutchman/` pozostaje przestrzenią roboczą kampanii |
 | D0.4 | konformancja CPU = jedyna wspólna bramka obu platform; bramki kernelowe per platforma i per właściciel sprzętu; wspólna definicja DONE: parity + perfgate + przejrzany assembler (SASS/AIR); linia SASS dodatkowo sassdiff |
@@ -415,7 +425,7 @@ Werdykt JSON: ledger Sintera `benchmarks/k223-fd-layer2-conformance-
    **Nie zmienia C1** — parity certyfikuje reprodukcję ISTNIEJĄCYCH
    artefaktów z ich ówczesnym masterem; polityka rządzi przyszłymi.
 
-### 13.1a Aneks v1.8 (2026-08-08) — werdykt celi certyfikacyjnej §13.1, GLM-5.2 (strona floty): PASS
+### 13.1a Aneks v1.9 (2026-08-08) — werdykt celi certyfikacyjnej §13.1, GLM-5.2 (strona floty): PASS
 
 Pierwsza kampania pod polityką §13.1 wykonana end-to-end: packi
 GLM-5.2 (baza 3INST (2,2,1) + Δ MUL1 (2,2,3), 75 warstw × 256
@@ -449,3 +459,36 @@ SKU buildu: RTX PRO 6000). Caveat jak w [R]: metryka offline
    gra z tym w parze: docelowe packi Sintera = pełny master + baza+Δ
    na krzywych D3.
 4. Bramki jakościowe bez zmian (standardowe obu stron, §7 krok 6).
+
+## 14. Aneks v1.8 (2026-08-08) — dyrektywa usera: profil toru §13.2 = profil floty
+
+1. **Decyzja (user, 2026-08-08): pełna konwergencja z profilem
+   floty** — baza **3INST (2,2,1)** ~1.67 bpw + Δ **MUL1 (2,2,3)**
+   SHA-bound do bazy, suma pre-SwiGLU (w nazewnictwie rungów Sintera:
+   K221 + delta K223). Rozstrzyga wariant D0.1 dla kroku 6/toru §13.2.
+   Podstawa: brief `sinter-2pass-base-profile-brief.md` (rekomendacja
+   B strony Sinter) + bramka dowodowa §7 briefu — golden parity
+   65536/65536 EXACT (semantyka dekodu Metal == oracle na całej
+   dziedzinie), naiwny arytmetyczny 3INST 0.77–0.79× kosztu
+   produkcyjnej ścieżki MUL1 (szybszy); przewaga byte-sum MUL1 jest
+   CUDA-specyficzna (dp4a-klasa) i nie przenosi się na Apple Silicon.
+2. **Macierz wsparcia D0.1 po aktualizacji**: CUDA — 3INST+MUL1 (bez
+   zmian); Metal — MUL1 produkcyjny, **3INST: semantyka certyfikowana
+   (probe + goldens warstwy 2), produkcyjny dekod = otwarte zadanie
+   kernelowe toru** (poziomy A/B; wariant fuzowany base+Δ po M3,
+   lustrzany do `exl3_moe_dual` b221cb0_d223cb2 — kontrakt poziomu C
+   pozostaje jednoprofilowy, bez drugiej rodziny instancji).
+3. **Krzywe D3: adoptowane bez przeliczenia** (liczone na 3INST-bazie;
+   ryzyko #4 karty zamknięte dla tego profilu). Osie trybu
+   fleet/static/stream i alokator bez zmian.
+4. **Artefakty**: obie warstwy packów Sintera to NOWE buildy przy
+   następnym epochu wg §13.1 (master FP8); produkcyjny single-pass
+   K223 (MUL1) serwuje do tego czasu; kandydacki K221-MUL1 pozostaje
+   eksperymentem poza torem. Zgodnie z D0.1 nic nie wymusza
+   rekwantyzacji istniejących artefaktów.
+5. Pytania do floty z §6 pkt 1 briefu (liczby jakościowe per kodebook
+   z historii pack-v3; hipoteza dekorelacji błędów base↔Δ przy
+   mieszanych kodebookach) pozostają OTWARTE informacyjnie — nie
+   blokują toru; wnioski zasilą bramki jakości kroku 6 (§7).
+6. Werdykty i pełne liczby probe'a: ledger Sintera
+   `benchmarks/fd-3inst-base-probe-20260808/` (D0.5).
