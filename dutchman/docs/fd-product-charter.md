@@ -1,4 +1,4 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1.7, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY; v1.7: połowa K223 bramki kroku 2 GREEN — krok 2 ZAMKNIĘTY)
+# FD jako produkt publiczny — karta koncepcyjna (v1.8, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY; v1.7: połowa K223 bramki kroku 2 GREEN — krok 2 ZAMKNIĘTY; v1.8: cela §13.1 dla GLM-5.2 PASS — pierwsze packi z pełnego mastera, 1.85× poniżej NVFP4)
 
 Status: **OBOWIĄZUJE od v1.2** — krok 0 zamknięty aneksem (§12):
 wszystkie pozycje D0.1–D0.7 zatwierdzone (stanowiska stron z v1/v1.1
@@ -414,6 +414,22 @@ Werdykt JSON: ledger Sintera `benchmarks/k223-fd-layer2-conformance-
    Sintera: rebuidy K223 po przejściu pipeline'u na checkout FD).
    **Nie zmienia C1** — parity certyfikuje reprodukcję ISTNIEJĄCYCH
    artefaktów z ich ówczesnym masterem; polityka rządzi przyszłymi.
+
+### 13.1a Aneks v1.8 (2026-08-08) — werdykt celi certyfikacyjnej §13.1, GLM-5.2 (strona floty): PASS
+
+Pierwsza kampania pod polityką §13.1 wykonana end-to-end: packi
+GLM-5.2 (baza 3INST (2,2,1) + Δ MUL1 (2,2,3), 75 warstw × 256
+ekspertów, master = oficjalny FP8) zbudowane, a cela porównawcza
+zmierzona **na wysyłanych artefaktach** (rekonstrukcja z plików
+packów, nie re-kwantyzacja; metodologia = cela Qwen3.6 z [R]).
+Werdykt: **block rel-RMS geomean 1.85× PONIŻEJ oficjalnego NVFP4**
+(per warstwa 1.62–2.18×) przy 4.0 vs 4.5 bpw — oczekiwanie
+„EXL3-z-mastera > NVFP4" potwierdzone z marginesem większym niż na
+Qwen3.6 (1.45–1.57×). Sanity: nvfp4-real ≈ nvfp4-cast (kalibracja
+modelopt po stronie wag ~zero — powtórzony wniosek [R]). Liczby i
+JSON-y: ledger floty (D0.5); prowieniencja packów wg §12.3 (w tym
+SKU buildu: RTX PRO 6000). Caveat jak w [R]: metryka offline
+(block-level), serving pair-eval poza zakresem celi.
 
 ### 13.2 Priorytet: Sinter przechodzi na 2-pass (baza+Δ) TERAZ, nie na końcu
 
