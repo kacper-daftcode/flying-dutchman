@@ -137,18 +137,36 @@ class Ckpt:
         return [k for k in self.tab if k.startswith(pref)]
 
 
+_KDL = None
+
+
 def load_layer(config, ck: Ckpt, li: int, dev: str):
     """Materialize one KimiDecoderLayer on GPU: mxfp4 experts dequanted to
     bf16, everything else at checkpoint dtype (bf16/f32)."""
-    from modeling_kimi_linear import KimiDecoderLayer  # model-dir import
+    global _KDL
+    if _KDL is None:
+        # the checkpoint's modeling uses package-relative imports — load
+        # through the official remote-code machinery
+        from transformers.dynamic_module_utils import \
+            get_class_from_dynamic_module
+        _KDL = get_class_from_dynamic_module(
+            "modeling_kimi_linear.KimiDecoderLayer", ck.model_dir)
+    KimiDecoderLayer = _KDL
     with torch.device("meta"):
         layer = KimiDecoderLayer(config, li)
-    layer.to_empty(device=dev)
+    # NO to_empty: a K3 MoE layer is ~59 GB bf16 (896 experts) — holding
+    # the to_empty allocation AND the dequanted copies OOMs a 96 GB card.
+    # Params are assigned onto the meta skeleton one tensor at a time;
+    # the modeling registers no value-carrying buffers (verified).
+    mods = dict(layer.named_modules())
+    want = dict(layer.state_dict())          # meta: names + shapes only
+
+    def place(rel: str, t: torch.Tensor) -> None:
+        mp, _, pn = rel.rpartition(".")
+        mods[mp]._parameters[pn] = torch.nn.Parameter(
+            t, requires_grad=False)
 
     pref = f"{LM}layers.{li}."
-    want = dict(layer.state_dict())
-    got: dict[str, torch.Tensor] = {}
-
     for key in ck.keys_for_layer(li):
         rel = key[len(pref):]
         if rel.endswith(".weight_scale"):
@@ -158,15 +176,24 @@ def load_layer(config, ck: Ckpt, li: int, dev: str):
             if target not in want:
                 continue
             s = ck.get(key[: -len("_packed")] + "_scale")
-            got[target] = dequant_mxfp4(ck.get(key), s, dev).to(
-                torch.bfloat16)
+            place(target,
+                  dequant_mxfp4(ck.get(key), s, dev).to(torch.bfloat16))
             continue
         if rel not in want:
             continue
-        got[rel] = ck.get(key).to(dev)
+        t = ck.get(key).to(dev)
+        if rel.endswith("self_attn.A_log") and t.shape != want[rel].shape:
+            # checkpoint pads A_log to 128 (alignment); real per-head
+            # decays are [:num_heads] and the tail is exact zeros — the
+            # same slice vLLM's a_log_weight_loader takes
+            n = want[rel].shape[0]
+            assert t[n:].abs().max().item() == 0.0, \
+                f"{key}: A_log tail beyond {n} is not zero padding"
+            t = t[:n].contiguous()
+        place(rel, t)
 
-    missing = [k for k in want if k not in got]
-    layer.load_state_dict(got, strict=False, assign=True)
+    missing = [n for n, p in layer.named_parameters() if p.is_meta]
+    layer.eval()                # KimiMoEGate asserts not self.training
     return layer, missing
 
 
@@ -253,6 +280,10 @@ def main():
     ap.add_argument("--smoke", action="store_true",
                     help="box-side dequant+SiTU validation (no master)")
     ap.add_argument("--layers-check", action="store_true")
+    ap.add_argument("--dry-layers", default="",
+                    help="comma list: materialize layers on real weights, "
+                         "synthetic 128-token forward, coverage report, "
+                         "no corpus/writes (needs master + fla)")
     args = ap.parse_args()
     torch.set_grad_enabled(False)
 
@@ -263,6 +294,13 @@ def main():
     torch.set_default_dtype(torch.bfloat16)
     import sys
     sys.path.insert(0, args.model)            # remote-code modeling
+    # API-drift shim (gt6 pattern): transformers >= 5.14 moved
+    # OutputRecorder out of utils.generic; the checkpoint's modeling
+    # still imports it from there
+    import transformers.utils.generic as _g
+    if not hasattr(_g, "OutputRecorder"):
+        from transformers.utils.output_capturing import OutputRecorder as _OR
+        _g.OutputRecorder = _OR
     from transformers import AutoConfig, AutoTokenizer
     from transformers.masking_utils import create_causal_mask
 
@@ -287,6 +325,55 @@ def main():
     if args.layers_check:
         bad = [li for li in range(L) if not ck.keys_for_layer(li)]
         print("layers-check:", "OK" if not bad else f"missing {bad}")
+        return
+
+    import inspect
+    from transformers.masking_utils import create_causal_mask as _ccm
+
+    # transformers 5.14 signature: (config, inputs_embeds, attention_mask,
+    # past_key_values, position_ids, ...) — no cache_position; the K3
+    # modeling still uses the older API (never executed here — we drive
+    # layers directly). Build the call from the live signature.
+    _ccm_params = set(inspect.signature(_ccm).parameters)
+
+    def causal_mask(cfg_, h_, cpos_, pids_):
+        kw = {"config": cfg_, "attention_mask": None,
+              "past_key_values": None, "position_ids": pids_,
+              ("inputs_embeds" if "inputs_embeds" in _ccm_params
+               else "input_embeds"): h_}
+        if "cache_position" in _ccm_params:
+            kw["cache_position"] = cpos_
+        return _ccm(**kw)
+
+    if args.dry_layers:
+        for li in [int(x) for x in args.dry_layers.split(",")]:
+            t0 = time.time()
+            layer, missing = load_layer(tcfg, ck, li, DEV)
+            h = torch.randn(1, 128, H, dtype=torch.bfloat16, device=DEV)
+            cpos = torch.arange(128, device=DEV)
+            mask = None
+            if not layer.is_linear_attn:
+                mask = causal_mask(tcfg, h, cpos, cpos.unsqueeze(0))
+            kw = {}
+            if res_blk is not None:
+                kw["block_residual"] = torch.zeros(
+                    128, 0, H, dtype=torch.bfloat16, device=DEV)
+            out = layer(h, attention_mask=mask, past_key_values=None,
+                        cache_position=cpos, **kw)
+            if isinstance(out, tuple):
+                out, br = out
+                br_s = tuple(br.shape)
+            else:
+                br_s = None
+            kind = "kda" if layer.is_linear_attn else "mla"
+            moe = "moe" if li in ord_of else "dense"
+            print(f"L{li:02d} ({kind}/{moe}): load+fwd {time.time()-t0:.1f}s"
+                  f" out {tuple(out.shape)} finite="
+                  f"{bool(out.isfinite().all())} bres={br_s} "
+                  f"missing={missing[:4]}", flush=True)
+            del layer
+            torch.cuda.empty_cache()
+        print("dry-layers OK")
         return
 
     tok = AutoTokenizer.from_pretrained(args.model, trust_remote_code=True)
@@ -339,10 +426,7 @@ def main():
             pids = cpos.unsqueeze(0)
             mask = None
             if not layer.is_linear_attn:
-                mask = create_causal_mask(
-                    config=tcfg, input_embeds=h, attention_mask=None,
-                    cache_position=cpos, past_key_values=None,
-                    position_ids=pids)
+                mask = causal_mask(tcfg, h, cpos, pids)
             if res_blk is not None:
                 h, br = layer(h, attention_mask=mask, past_key_values=None,
                               cache_position=cpos,
