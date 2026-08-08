@@ -3,6 +3,7 @@
 
 #include <c10/cuda/CUDAGuard.h>
 #include <ATen/cuda/CUDAContext.h>
+#include <cstdlib>
 #include "../util.h"
 #include "../util.cuh"
 #include "../ptx.cuh"
@@ -11,6 +12,74 @@
 #include "hadamard_inner.cuh"
 #include "exl3_gemv_kernel.cuh"   // exl3_gemv_ns decode helpers
 #include "exl3_moe_common.cuh"
+
+// ---------------------------------------------------------------------------
+// Chunk-flag pipelining (EXL3_WAVE_FLAGS=1, persistent-kernel campaign K3).
+//
+// Instead of full fork/join event barriers between the five stages, every
+// stage is launched up front (launch order == dependency order, which the
+// oversubscription probe validated as the forward-progress guarantee) on its
+// own stream, and readiness flows through per-chunk counters in global
+// memory:
+//
+//   stage_flags[slot]        target 32  (128-chunks of K staged per up slot)
+//   up_flags[e][chunk_i]     target 12  (cb0: 2+2 items, cb2: 4+4 items)
+//   act_done[e]              target 16  (128-chunks of I per expert)
+//   dn_flags[e][chunk_h]     target 6   (K1: 2 items, K3: 4 items)
+//
+// Producer protocol: data stores -> __threadfence() in *every* participating
+// thread -> block/warp sync -> single-thread atomicAdd (device-scope RED).
+// Consumer protocol: single-thread volatile spin with __nanosleep backoff and
+// a clock64 deadline (__trap; a healthy layer step is <1 ms, the deadline
+// only fires on ordering bugs) -> __threadfence() -> sync -> consume.
+
+namespace wave_flags
+{
+
+// Programmatic-dependent-launch trigger: releases the placement of the next
+// kernel on the same stream (launch_dependents). Data ordering still flows
+// through the flag counters; PDL only guarantees that CTA placement follows
+// launch order, which is the deadlock-freedom condition (a spinning consumer
+// can never occupy SM slots before all of its producer's CTAs are queued
+// ahead of it).
+__device__ __forceinline__ void trigger_dependents()
+{
+    asm volatile ("griddepcontrol.launch_dependents;" ::: "memory");
+}
+
+// dbg == nullptr: deadline hard-traps (production). dbg != nullptr (debug
+// builds via EXL3_WAVE_FLAGS_DEBUG): the starved consumer records
+// (site, index, observed value) and bails so the host can dump flag state.
+__device__ __forceinline__ void spin_wait
+(
+    const unsigned* flag,
+    unsigned want,
+    unsigned* dbg,
+    int site,
+    int index
+)
+{
+    const long long t0 = clock64();
+    unsigned ns = 256;
+    while (*((volatile const unsigned*) flag) < want)
+    {
+        // Exponential backoff: hundreds of resident spinners polling a hot
+        // L2 line measurably slow every co-resident kernel down.
+        __nanosleep(ns);
+        ns = min(ns * 2, 4096u);
+        if (clock64() - t0 > 6000000000LL)
+        {
+            if (!dbg) __trap();
+            atomicAdd(&dbg[site], 1u);
+            dbg[8 + site] = *((volatile const unsigned*) flag);
+            dbg[16 + site] = (unsigned) index;
+            return;
+        }
+    }
+    __threadfence();
+}
+
+}
 
 // ---------------------------------------------------------------------------
 // Stage 1: input hadamard staging. Every up slot gets x transformed under its
@@ -23,9 +92,11 @@ static void decode_wave_stage_in_kernel
     const uintptr_t* __restrict__ suh_ptrs,
     half* __restrict__ a_had,
     const int n_slots,
-    const int size_k
+    const int size_k,
+    unsigned* stage_flags
 )
 {
+    if (stage_flags) wave_flags::trigger_dependents();
     const int chunks = size_k / 128;
     const int total = n_slots * chunks;
     const int warps_grid = gridDim.x * blockDim.x / 32;
@@ -42,6 +113,13 @@ static void decode_wave_stage_in_kernel
             suh + off,
             0.088388347648f
         );
+        if (stage_flags)
+        {
+            __threadfence();
+            __syncwarp();
+            // Slot counters padded x8 (32 B apart) to spread spin polling
+            if ((threadIdx.x & 31) == 0) atomicAdd(&stage_flags[slot * 8], 1u);
+        }
     }
 }
 
@@ -50,6 +128,11 @@ static void decode_wave_stage_in_kernel
 // 16-warp k split, register prefetch ring, in-warp shuffle extraction, fp16
 // MMA folded to fp32) over a flat (slot, column-group) work queue, M = 1,
 // hadamard stages lifted out. Raw (pre-output-hadamard) C per slot.
+//
+// FLAGS=1 (chunk-flag path, fixed-shape launches only): the CTA optionally
+// spins on wait_flags[slot] before touching A, and publishes its finished
+// column group to post_flags[(slot % post_mod) * post_chunks + (group >>
+// post_shift)] after the C store.
 
 template <
     int bits,
@@ -57,7 +140,8 @@ template <
     int FIXED_K = 0,
     int FIXED_N = 0,
     int FIXED_SLOTS = 0,
-    int FIXED_SLOT_BASE = -1>
+    int FIXED_SLOT_BASE = -1,
+    int FLAGS = 0>
 __global__ __launch_bounds__(512, 2)
 static void decode_wave_gemv_kernel
 (
@@ -67,7 +151,16 @@ static void decode_wave_gemv_kernel
     const int slot_base,
     const int n_slots,
     const int size_k,
-    const int size_n
+    const int size_n,
+    const unsigned* wait_flags,
+    const unsigned wait_target,
+    const int wait_per_warp,
+    unsigned* post_flags,
+    const int post_mod,
+    const int post_chunks,
+    const int post_shift,
+    unsigned* dbg,
+    const int site
 )
 {
     static_assert(bits == 1 || bits == 2 || bits == 3,
@@ -134,6 +227,8 @@ static void decode_wave_gemv_kernel
 
     __shared__ float sh_red[WK][COLS];
 
+    if constexpr (FLAGS) wave_flags::trigger_dependents();
+
     const int first_item = blockIdx.x;
     const int item_limit = FIXED_SLOTS ? first_item + 1 : total_items;
     const int item_stride = FIXED_SLOTS ? 1 : gridDim.x;
@@ -143,6 +238,33 @@ static void decode_wave_gemv_kernel
         const int group = item % groups;
         const int slot =
             (FIXED_SLOT_BASE >= 0 ? FIXED_SLOT_BASE : slot_base) + slot_local;
+
+        if constexpr (FLAGS)
+        {
+            if (wait_flags)
+            {
+                if (wait_per_warp)
+                {
+                    // Down classes: warp w's k-split covers exactly one
+                    // 128-chunk of d_in, so each warp gates only on its own
+                    // per-chunk act flag (index (e, w), rows padded to 32).
+                    if (lane == 0)
+                        wave_flags::spin_wait(
+                            &wait_flags[(slot % post_mod) * 32 + warp],
+                            wait_target, dbg, site, slot * 32 + warp);
+                    __syncwarp();
+                }
+                else
+                {
+                    // Up classes: whole-slot gate on the staging counters
+                    // (padded x8)
+                    if (threadIdx.x == 0)
+                        wave_flags::spin_wait(&wait_flags[slot * 8], wait_target,
+                                              dbg, site, slot);
+                    __syncthreads();
+                }
+            }
+        }
 
         const uint32_t* B32 = (const uint32_t*) trellis_ptrs[slot];
         const half2* A2 = (const half2*) (a_had_base + (size_t) slot_local * kdim);
@@ -272,6 +394,14 @@ static void decode_wave_gemv_kernel
                 sum += sh_red[j][c];
             c_out[c] = __float2half_rn(sum);
         }
+        if constexpr (FLAGS)
+        {
+            __threadfence();
+            __syncthreads();
+            if (threadIdx.x == 0)
+                atomicAdd(&post_flags[(slot % post_mod) * post_chunks
+                                      + (group >> post_shift)], 1u);
+        }
         if constexpr (!FIXED_SLOTS) __syncthreads();
     }
 }
@@ -289,9 +419,14 @@ static void decode_wave_act_stage_kernel
     const uintptr_t* __restrict__ down_suh_ptrs,
     const int num_active,
     const int size_i,
-    const float act_limit
+    const float act_limit,
+    const unsigned* up_flags,
+    const unsigned up_target,
+    unsigned* act_done,
+    unsigned* dbg
 )
 {
+    if (up_flags) wave_flags::trigger_dependents();
     const int chunks = size_i / 128;
     const int total = num_active * chunks;
     const int warps_grid = gridDim.x * blockDim.x / 32;
@@ -299,8 +434,17 @@ static void decode_wave_act_stage_kernel
     for (; task < total; task += warps_grid)
     {
         const int e = task / chunks;
-        const int off = (task % chunks) * 128;
+        const int c = task % chunks;
+        const int off = c * 128;
         const size_t row = (size_t) size_i;
+        if (up_flags)
+        {
+            // up_flags rows padded to 32 words
+            if ((threadIdx.x & 31) == 0)
+                wave_flags::spin_wait(&up_flags[e * 32 + c], up_target,
+                                      dbg, 2, e * 32 + c);
+            __syncwarp();
+        }
         had_hf_r_128_guad_dual_inner
         (
             c_up_raw + (0 * num_active + e) * row + off,
@@ -319,6 +463,14 @@ static void decode_wave_act_stage_kernel
             act_limit,
             MOE_ACT_SILU
         );
+        if (act_done)
+        {
+            // Per-chunk completion (rows padded to 32): the down GEMVs gate
+            // per warp on exactly the chunk their k-split consumes.
+            __threadfence();
+            __syncwarp();
+            if ((threadIdx.x & 31) == 0) atomicAdd(&act_done[e * 32 + c], 1u);
+        }
     }
 }
 
@@ -334,9 +486,13 @@ static void decode_wave_out_kernel
     const uintptr_t* __restrict__ down_svh_ptrs,
     const half* __restrict__ weights,
     const int num_active,
-    const int size_h
+    const int size_h,
+    const unsigned* dn_flags,
+    const unsigned dn_target,
+    unsigned* dbg
 )
 {
+    if (dn_flags) wave_flags::trigger_dependents();
     const int chunks = size_h / 128;
     const int total = num_active * chunks;
     const int warps_grid = gridDim.x * blockDim.x / 32;
@@ -344,8 +500,16 @@ static void decode_wave_out_kernel
     for (; task < total; task += warps_grid)
     {
         const int e = task / chunks;
-        const int off = (task % chunks) * 128;
+        const int c = task % chunks;
+        const int off = c * 128;
         const size_t row = (size_t) size_h;
+        if (dn_flags)
+        {
+            if ((threadIdx.x & 31) == 0)
+                wave_flags::spin_wait(&dn_flags[e * chunks + c], dn_target,
+                                      dbg, 5, e * chunks + c);
+            __syncwarp();
+        }
         had_hf_r_128_d_dual_inner
         (
             c_down_raw + (0 * num_active + e) * row + off,
@@ -359,6 +523,18 @@ static void decode_wave_out_kernel
 }
 
 // ---------------------------------------------------------------------------
+
+static bool wave_flags_enabled()
+{
+    const char* v = getenv("EXL3_WAVE_FLAGS");
+    return v && v[0] == '1';
+}
+
+static bool wave_flags_debug()
+{
+    const char* v = getenv("EXL3_WAVE_FLAGS_DEBUG");
+    return v && v[0] == '1';
+}
 
 void exl3_decode_wave_dual
 (
@@ -436,12 +612,120 @@ void exl3_decode_wave_dual
         cudaEventCreateWithFlags(&ev_act, cudaEventDisableTiming);
     }
 
+    if (fixed_shape && wave_flags_enabled())
+    {
+        // K3 chunk-flag path: one head memset + head event (orders the flag
+        // zeroing against the worker streams), then all seven launches up
+        // front in dependency order; all inter-stage ordering flows through
+        // the flag counters. `out` carries the tail event: its completion
+        // transitively proves every producer's writes (each flag consumed at
+        // full target).
+        //
+        // "Flags-lite": measurement on this silicon killed the two obvious
+        // shapes. (1) Free-running consumer GEMVs (full-RF CTAs spinning on
+        // flags, ordered only by launch order or stream priorities) deadlock
+        // in a hot loop: at an eligibility tie the grid scheduler happily
+        // places spinning consumers before their producers (observed: 60 cb2
+        // CTAs starving stage_in of every slot). (2) Programmatic dependent
+        // launch fixes the placement order, but strict order costs the
+        // interleave that makes the baseline fast (K3's whole grid queued
+        // behind K1's spinning CTAs serialized the down wave, +30 µs).
+        //
+        // What is left on the table for flags is the small stages: act and
+        // out keep the event structure OUT of their path — they spin
+        // per-chunk on counters published by the GEMVs and run compacted
+        // (6/12 CTAs), so they ride inside the GEMV windows instead of being
+        // full barriers between them. The GEMV fork/join events stay exactly
+        // as in the default path (that preserves the placement interleave),
+        // except the up-join now feeds act's *completion* event only into
+        // the down launches.
+        constexpr int N_UP = 6 * 32;          // up_flags: (e, chunk_i), pad 32
+        constexpr int N_DN = 6 * 32;          // dn_flags: (e, 128-chunk of H)
+        constexpr int N_DBG = 32;             // starved-consumer debug block
+        static unsigned* g_flags = nullptr;
+        static cudaStream_t s_act = nullptr, s_out = nullptr;
+        if (!g_flags)
+        {
+            cuda_check(cudaMalloc(&g_flags,
+                                  (N_UP + N_DN + N_DBG) * sizeof(unsigned)));
+            cuda_check(cudaMemset(g_flags, 0,
+                                  (N_UP + N_DN + N_DBG) * sizeof(unsigned)));
+            if (wave_flags_debug())
+                fprintf(stderr, "EXL3_WAVE_FLAGS g_flags=%p\n", (void*) g_flags);
+            cudaStreamCreateWithFlags(&s_act, cudaStreamNonBlocking);
+            cudaStreamCreateWithFlags(&s_out, cudaStreamNonBlocking);
+        }
+        unsigned* up_f = g_flags;
+        unsigned* dn_f = g_flags + N_UP;
+        unsigned* dbg = wave_flags_debug() ? dn_f + N_DN : nullptr;
+
+        // 1: flag reset + staging on the main stream, then the fork
+        cudaMemsetAsync(g_flags, 0, (N_UP + N_DN) * sizeof(unsigned), stream);
+        {
+            const int tasks = 4 * na * (size_h / 128);
+            const int blocks = CEIL_DIVIDE(tasks, 4);
+            decode_wave_stage_in_kernel<<<blocks, 128, 0, stream>>>
+                (x, up_suh, a_had_p, 4 * na, size_h, nullptr);
+        }
+        cudaEventRecord(ev_fork, stream);
+        cudaStreamWaitEvent(side.stream(), ev_fork, 0);
+        cudaStreamWaitEvent(s_act, ev_fork, 0);
+
+        // 2: up wave exactly as the default path, publishing per-chunk flags
+        decode_wave_gemv_kernel<2, 0, 4096, 2048, 12, 0, 1>
+            <<<2 * na * (size_i / 64), 512, 0, stream>>>
+            (up_tr, a_had_p, c_up_p, 0, 2 * na, size_h, size_i,
+             nullptr, 0, 0, up_f, na, 32, 1, dbg, 0);
+        decode_wave_gemv_kernel<2, 2, 4096, 2048, 12, 12, 1>
+            <<<2 * na * (size_i / 32), 512, 0, side.stream()>>>
+            (up_tr, a_had_p + (size_t) 2 * na * size_h, c_up_p + (size_t) 2 * na * size_i,
+             2 * na, 2 * na, size_h, size_i,
+             nullptr, 0, 0, up_f, na, 32, 2, dbg, 1);
+
+        // 3: activation as a compact spinner (6 CTAs): placed early, its
+        // warps consume (e, chunk) pairs as both up classes deliver them, so
+        // the act barrier and the up-join event leave the critical path
+        {
+            decode_wave_act_stage_kernel<<<na, 512, 0, s_act>>>
+                (c_up_p, d_in_p, up_svh, dn_suh, na, size_i, act_limit,
+                 up_f, 12, nullptr, dbg);
+        }
+        cudaEventRecord(ev_act, s_act);
+        cudaStreamWaitEvent(stream, ev_act, 0);
+        cudaStreamWaitEvent(side.stream(), ev_act, 0);
+        cudaStreamWaitEvent(s_out, ev_act, 0);
+
+        // 4: down wave as the default path, publishing per-chunk flags
+        decode_wave_gemv_kernel<1, 0, 2048, 4096, 6, 0, 1>
+            <<<na * (size_h / 64), 512, 0, stream>>>
+            (dn_tr, d_in_p, c_dn_p, 0, na, size_i, size_h,
+             nullptr, 0, 0, dn_f, na, 32, 1, dbg, 3);
+        decode_wave_gemv_kernel<3, 2, 2048, 4096, 6, 6, 1>
+            <<<na * (size_h / 32), 512, 0, side.stream()>>>
+            (dn_tr, d_in_p + (size_t) na * size_i, c_dn_p + (size_t) na * size_h,
+             na, na, size_i, size_h,
+             nullptr, 0, 0, dn_f, na, 32, 2, dbg, 4);
+
+        // 5: output scatter as a compact spinner (12 CTAs) riding the down
+        // wave; carries the tail event
+        {
+            const int smem = 16 * 128 * sizeof(float);
+            decode_wave_out_kernel<<<2 * na, 512, smem, s_out>>>
+                (c_dn_p, out, dn_svh, w, na, size_h, dn_f, 6, dbg);
+        }
+        cudaEventRecord(ev_join_dn, s_out);
+        cudaStreamWaitEvent(stream, ev_join_dn, 0);
+
+        cuda_check(cudaPeekAtLastError());
+        return;
+    }
+
     // 1: input staging, 4*na slots
     {
         const int tasks = 4 * na * (size_h / 128);
         const int blocks = CEIL_DIVIDE(tasks, 4);
         decode_wave_stage_in_kernel<<<blocks, 128, 0, stream>>>
-            (x, up_suh, a_had_p, 4 * na, size_h);
+            (x, up_suh, a_had_p, 4 * na, size_h, nullptr);
     }
     cudaEventRecord(ev_fork, stream);
     cudaStreamWaitEvent(side.stream(), ev_fork, 0);
@@ -453,18 +737,22 @@ void exl3_decode_wave_dual
         if (fixed_shape)
         {
             decode_wave_gemv_kernel<2, 0, 4096, 2048, 12, 0><<<blocks_cb0, 512, 0, stream>>>
-                (up_tr, a_had_p, c_up_p, 0, 2 * na, size_h, size_i);
+                (up_tr, a_had_p, c_up_p, 0, 2 * na, size_h, size_i,
+                 nullptr, 0, 0, nullptr, 1, 0, 0, nullptr, 0);
             decode_wave_gemv_kernel<2, 2, 4096, 2048, 12, 12><<<blocks_cb2, 512, 0, side.stream()>>>
                 (up_tr, a_had_p + (size_t) 2 * na * size_h, c_up_p + (size_t) 2 * na * size_i,
-                 2 * na, 2 * na, size_h, size_i);
+                 2 * na, 2 * na, size_h, size_i,
+                 nullptr, 0, 0, nullptr, 1, 0, 0, nullptr, 0);
         }
         else
         {
             decode_wave_gemv_kernel<2, 0><<<blocks_cb0, 512, 0, stream>>>
-                (up_tr, a_had_p, c_up_p, 0, 2 * na, size_h, size_i);
+                (up_tr, a_had_p, c_up_p, 0, 2 * na, size_h, size_i,
+                 nullptr, 0, 0, nullptr, 1, 0, 0, nullptr, 0);
             decode_wave_gemv_kernel<2, 2><<<blocks_cb2, 512, 0, side.stream()>>>
                 (up_tr, a_had_p + (size_t) 2 * na * size_h, c_up_p + (size_t) 2 * na * size_i,
-                 2 * na, 2 * na, size_h, size_i);
+                 2 * na, 2 * na, size_h, size_i,
+                 nullptr, 0, 0, nullptr, 1, 0, 0, nullptr, 0);
         }
     }
     cudaEventRecord(ev_join_up, side.stream());
@@ -475,7 +763,8 @@ void exl3_decode_wave_dual
         const int tasks = na * (size_i / 128);
         const int blocks = CEIL_DIVIDE(tasks, 4);
         decode_wave_act_stage_kernel<<<blocks, 128, 0, stream>>>
-            (c_up_p, d_in_p, up_svh, dn_suh, na, size_i, act_limit);
+            (c_up_p, d_in_p, up_svh, dn_suh, na, size_i, act_limit,
+             nullptr, 0, nullptr, nullptr);
     }
     cudaEventRecord(ev_act, stream);
     cudaStreamWaitEvent(side.stream(), ev_act, 0);
@@ -488,18 +777,22 @@ void exl3_decode_wave_dual
         if (fixed_shape)
         {
             decode_wave_gemv_kernel<1, 0, 2048, 4096, 6, 0><<<blocks_base, 512, 0, stream>>>
-                (dn_tr, d_in_p, c_dn_p, 0, na, size_i, size_h);
+                (dn_tr, d_in_p, c_dn_p, 0, na, size_i, size_h,
+                 nullptr, 0, 0, nullptr, 1, 0, 0, nullptr, 0);
             decode_wave_gemv_kernel<3, 2, 2048, 4096, 6, 6><<<blocks_delta, 512, 0, side.stream()>>>
                 (dn_tr, d_in_p + (size_t) na * size_i, c_dn_p + (size_t) na * size_h,
-                 na, na, size_i, size_h);
+                 na, na, size_i, size_h,
+                 nullptr, 0, 0, nullptr, 1, 0, 0, nullptr, 0);
         }
         else
         {
             decode_wave_gemv_kernel<1, 0><<<blocks_base, 512, 0, stream>>>
-                (dn_tr, d_in_p, c_dn_p, 0, na, size_i, size_h);
+                (dn_tr, d_in_p, c_dn_p, 0, na, size_i, size_h,
+                 nullptr, 0, 0, nullptr, 1, 0, 0, nullptr, 0);
             decode_wave_gemv_kernel<3, 2><<<blocks_delta, 512, 0, side.stream()>>>
                 (dn_tr, d_in_p + (size_t) na * size_i, c_dn_p + (size_t) na * size_h,
-                 na, na, size_i, size_h);
+                 na, na, size_i, size_h,
+                 nullptr, 0, 0, nullptr, 1, 0, 0, nullptr, 0);
         }
     }
     cudaEventRecord(ev_join_dn, side.stream());
@@ -511,7 +804,7 @@ void exl3_decode_wave_dual
         const int blocks = CEIL_DIVIDE(tasks, 4);
         const int smem = 4 * 128 * sizeof(float);
         decode_wave_out_kernel<<<blocks, 128, smem, stream>>>
-            (c_dn_p, out, dn_svh, w, na, size_h);
+            (c_dn_p, out, dn_svh, w, na, size_h, nullptr, 0, nullptr);
     }
 
     cuda_check(cudaPeekAtLastError());
