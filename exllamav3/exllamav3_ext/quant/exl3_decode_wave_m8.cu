@@ -46,6 +46,8 @@ static bool m8_drv_open()
 static CUfunction m8_fn_uni = nullptr, m8_fn_ucb2 = nullptr,
                   m8_fn_k1 = nullptr, m8_fn_dn3 = nullptr;
 static int m8_state = -1;   // -1 unknown, 0 unavailable, 1 loaded
+static bool m8_guarded = false;  // true: kanony *_m8g (guard pustej grupy,
+                                 // ABI 4-ptr) — wymóg trasy capture-safe
 
 static void drv_check(CUresult r, const char* what)
 {
@@ -58,34 +60,50 @@ static void drv_check(CUresult r, const char* what)
     }
 }
 
+static bool m8_try_load_set(const char* dir, const char* const files[4])
+{
+    static const char* const entries[4] = {
+        "exl3_wave_uni_k2cb0", "exl3_wave_ucb2",
+        "exl3_wave_k1cb0", "exl3_wave_dn3" };
+    CUfunction* fns[4] = { &m8_fn_uni, &m8_fn_ucb2, &m8_fn_k1, &m8_fn_dn3 };
+    for (int i = 0; i < 4; ++i)
+    {
+        const std::string path = std::string(dir) + "/" + files[i];
+        CUmodule mod = nullptr;
+        if (p_cuModuleLoad(&mod, path.c_str()) != CUDA_SUCCESS) return false;
+        if (p_cuModuleGetFunction(fns[i], mod, entries[i]) != CUDA_SUCCESS)
+            return false;
+    }
+    return true;
+}
+
 static bool m8_try_load()
 {
     const char* dir = std::getenv("VLLM_MOE_W2_EXL3_WAVE_M8_CUBIN_DIR");
     if (!dir || !dir[0]) return false;
     if (!m8_drv_open()) return false;
     cudaFree(nullptr);   // bind the primary context on this thread
-    struct Req { const char* file; const char* entry; CUfunction* fn; };
-    const Req req[4] = {
-        { "uni_m8.cubin",  "exl3_wave_uni_k2cb0", &m8_fn_uni  },
-        { "ucb2_m8.cubin", "exl3_wave_ucb2",      &m8_fn_ucb2 },
-        { "k1_m8.cubin",   "exl3_wave_k1cb0",     &m8_fn_k1   },
-        { "dn3_m8.cubin",  "exl3_wave_dn3",       &m8_fn_dn3  },
-    };
-    for (const Req& r : req)
-    {
-        const std::string path = std::string(dir) + "/" + r.file;
-        CUmodule mod = nullptr;
-        if (p_cuModuleLoad(&mod, path.c_str()) != CUDA_SUCCESS) return false;
-        if (p_cuModuleGetFunction(r.fn, mod, r.entry) != CUDA_SUCCESS)
-            return false;
-    }
-    return true;
+    // capture-safe F2 [E]: preferuj kanony z guardem pustej grupy (m8g,
+    // ABI 4-ptr; wymagane przez trasę w grafach — stała liczba grup G=T,
+    // puste grupy wychodzą w prologu za ~4.5 us zamiast ~100).
+    static const char* const guarded[4] = {
+        "uni_m8g.cubin", "ucb2_m8g.cubin", "k1_m8g.cubin", "dn3_m8g.cubin" };
+    static const char* const plain[4] = {
+        "uni_m8.cubin", "ucb2_m8.cubin", "k1_m8.cubin", "dn3_m8.cubin" };
+    if (m8_try_load_set(dir, guarded)) { m8_guarded = true; return true; }
+    m8_guarded = false;
+    return m8_try_load_set(dir, plain);
 }
 
 bool exl3_wave_m8_available()
 {
     if (m8_state < 0) m8_state = m8_try_load() ? 1 : 0;
     return m8_state == 1;
+}
+
+bool exl3_wave_m8_guarded()
+{
+    return exl3_wave_m8_available() && m8_guarded;
 }
 
 // ---------------------------------------------------------------------------
@@ -319,8 +337,10 @@ void exl3_decode_wave_dual_m8
     cudaStreamWaitEvent(side.stream(), ev_fork, 0);
 
     // 2: up wave — uni_m8 (main) || ucb2_m8 (side), grid 768x512
+    // (m8g: 4. arg = row_map — guard pustej grupy w prologu kanonu)
     {
-        void* args[] = { (void*) &up_tr, (void*) &a_had_p, (void*) &c_up_p };
+        void* args[] = { (void*) &up_tr, (void*) &a_had_p, (void*) &c_up_p,
+                         (void*) &rmap };
         drv_check(p_cuLaunchKernel(m8_fn_uni, 768, 1, 1, 512, 1, 1, 0,
                                    (CUstream) stream, args, nullptr), "uni_m8");
     }
@@ -328,7 +348,8 @@ void exl3_decode_wave_dual_m8
         const uintptr_t* tr2 = up_tr + 2 * na;
         const half* a2 = a_had_p + (size_t) 2 * na * 8 * size_h;
         half* c2 = c_up_p + (size_t) 2 * na * 8 * size_i;
-        void* args[] = { (void*) &tr2, (void*) &a2, (void*) &c2 };
+        void* args[] = { (void*) &tr2, (void*) &a2, (void*) &c2,
+                         (void*) &rmap };
         drv_check(p_cuLaunchKernel(m8_fn_ucb2, 768, 1, 1, 512, 1, 1, 0,
                                  (CUstream) side.stream(), args, nullptr),
                   "launch ucb2_m8");
@@ -348,7 +369,8 @@ void exl3_decode_wave_dual_m8
 
     // 4: down wave — k1_m8 (main) || dn3_m8 (side)
     {
-        void* args[] = { (void*) &dn_tr, (void*) &d_in_p, (void*) &c_dn_p };
+        void* args[] = { (void*) &dn_tr, (void*) &d_in_p, (void*) &c_dn_p,
+                         (void*) &rmap };
         drv_check(p_cuLaunchKernel(m8_fn_k1, 768, 1, 1, 512, 1, 1, 0,
                                  (CUstream) stream, args, nullptr),
                   "launch k1_m8");
@@ -357,7 +379,8 @@ void exl3_decode_wave_dual_m8
         const uintptr_t* tr3 = dn_tr + na;
         const half* a3 = d_in_p + (size_t) na * 8 * size_i;
         half* c3 = c_dn_p + (size_t) na * 8 * size_h;
-        void* args[] = { (void*) &tr3, (void*) &a3, (void*) &c3 };
+        void* args[] = { (void*) &tr3, (void*) &a3, (void*) &c3,
+                         (void*) &rmap };
         drv_check(p_cuLaunchKernel(m8_fn_dn3, 768, 1, 1, 512, 1, 1, 0,
                                  (CUstream) side.stream(), args, nullptr),
                   "launch dn3_m8");

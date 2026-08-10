@@ -198,6 +198,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("exl3_decode_wave_dual", &exl3_decode_wave_dual, "exl3_decode_wave_dual");
     m.def("exl3_decode_wave_dual_m8", &exl3_decode_wave_dual_m8, "exl3_decode_wave_dual_m8");
     m.def("exl3_wave_m8_available", &exl3_wave_m8_available, "exl3_wave_m8_available");
+    m.def("exl3_wave_m8_guarded", &exl3_wave_m8_guarded, "exl3_wave_m8_guarded");
 
     m.def("bighead_attn", &bighead_attn, "bighead_attn");
     m.def("bighead_attn_paged", &bighead_attn_paged, "bighead_attn_paged");

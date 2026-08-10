@@ -49,3 +49,4 @@ void exl3_decode_wave_dual_m8
 // missing or a module/entry fails to load -- the caller degrades to
 // the existing routes (AFRAG loader pattern).
 bool exl3_wave_m8_available();
+bool exl3_wave_m8_guarded();
