@@ -120,7 +120,10 @@ static void decode_wave_m8_stage_in_kernel
     half* __restrict__ a_had,                 // (4*na, 8, K)
     const int n_slots,                        // 4*na
     const int num_active,                     // 6
-    const int size_k
+    const int size_k,
+    const int guarded                         // 1: kanony m8g (guard) —
+                                              // sloty pustych ekspertów
+                                              // wolno POMINĄĆ (nieczytane)
 )
 {
     const int chunks = size_k / 128;
@@ -134,6 +137,12 @@ static void decode_wave_m8_stage_in_kernel
         const int rem = task % (8 * chunks);
         const int row = rem / chunks;
         const int off = (rem % chunks) * 128;
+        // lever pustych grup (charter CS): przy kanonach z guardem slot
+        // CAŁKIEM pustego eksperta (row0 == -1 <=> prefix-packing) nie
+        // jest czytany przez GEMV — zero-fill zbędny. Przy plain m8
+        // (guarded=0) kontrakt zerowania zostaje w całości.
+        const int row0 = row_map[(slot % num_active) * 8];
+        if (guarded && row0 < 0) continue;
         const int tok = row_map[(slot % num_active) * 8 + row];
         half* dst = a_had + ((size_t) slot * 8 + row) * size_k + off;
         if (tok < 0)
@@ -167,7 +176,10 @@ static void decode_wave_m8_act_stage_kernel
     const uintptr_t* __restrict__ down_suh_ptrs,
     const int num_active,
     const int size_i,
-    const float act_limit
+    const float act_limit,
+    const int* __restrict__ row_map,          // (6, 8)
+    const int guarded                         // jak w stage_in: pusty
+                                              // ekspert pomijany przy m8g
 )
 {
     const int chunks = size_i / 128;
@@ -177,6 +189,7 @@ static void decode_wave_m8_act_stage_kernel
     for (; task < total; task += warps_grid)
     {
         const int e = task / (8 * chunks);
+        if (guarded && row_map[e * 8] < 0) continue;
         const int rem = task % (8 * chunks);
         const int row = rem / chunks;
         const int off = (rem % chunks) * 128;
@@ -326,12 +339,14 @@ void exl3_decode_wave_dual_m8
         cudaEventCreateWithFlags(&ev_act, cudaEventDisableTiming);
     }
 
-    // 1: input staging, all 8 rows of 4*na slots (-1 rows zeroed)
+    // 1: input staging, all 8 rows of 4*na slots (-1 rows zeroed;
+    //    with the guarded canon set, fully-empty experts are skipped)
+    const int guarded = m8_guarded ? 1 : 0;
     {
         const int tasks = 4 * na * 8 * (size_h / 128);
         const int blocks = CEIL_DIVIDE(tasks, 4);
         decode_wave_m8_stage_in_kernel<<<blocks, 128, 0, stream>>>
-            (x, rmap, up_suh, a_had_p, 4 * na, na, size_h);
+            (x, rmap, up_suh, a_had_p, 4 * na, na, size_h, guarded);
     }
     cudaEventRecord(ev_fork, stream);
     cudaStreamWaitEvent(side.stream(), ev_fork, 0);
@@ -357,12 +372,14 @@ void exl3_decode_wave_dual_m8
     cudaEventRecord(ev_join_up, side.stream());
     cudaStreamWaitEvent(stream, ev_join_up, 0);
 
-    // 3: activation + down staging (all 8 rows; zero rows stay zero)
+    // 3: activation + down staging (all 8 rows; zero rows stay zero;
+    //    with the guarded canon set, fully-empty experts are skipped)
     {
         const int tasks = na * 8 * (size_i / 128);
         const int blocks = CEIL_DIVIDE(tasks, 4);
         decode_wave_m8_act_stage_kernel<<<blocks, 128, 0, stream>>>
-            (c_up_p, d_in_p, up_svh, dn_suh, na, size_i, act_limit);
+            (c_up_p, d_in_p, up_svh, dn_suh, na, size_i, act_limit,
+             rmap, guarded);
     }
     cudaEventRecord(ev_act, stream);
     cudaStreamWaitEvent(side.stream(), ev_act, 0);
