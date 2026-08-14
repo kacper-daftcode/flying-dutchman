@@ -27,26 +27,28 @@ What lives here today:
     routing lookahead),
   - `bench/` — GEMM decode timing, sustained-H2D envelope,
   - `launch/` — container launchers.
-- The base tree itself — untouched at the pinned release for now. Format and
-  kernel experiments (shared-domain SR, w2-heavy per-projection allocation,
-  sparse-Δ slots) land **in-tree** as they graduate from the fleet's research
-  line.
+- **`dutchman/ref/`** — the layer-2 CPU oracle + conformance vectors
+  (charter step 2): the environment-independent definition of decode
+  correctness every backend certifies against.
+- **`dutchman/kernels/lab/`** — the kernel campaign harness (bench,
+  parity gates, perfgate, sassdiff).
+- In-tree kernel work in `exllamav3_ext` (the 2026-08-04 regime flip:
+  fork wheels / source installs, upstream wheels are not drop-in): the
+  autotune poisoning fix, the decode-wave serving path (M=1 and the
+  row-guarded M≤8 batch), the M=8-native SASS canon route, dual-plan
+  MoE (`exl3_moe_dual`).
 
 ## The fork doctrine
 
 Same as the fleet's (details: `UPSTREAM.md`):
 
-- base = a pinned upstream release tag (**currently `v1.3.0`**); every
+- base = a pinned upstream release tag (**currently `v1.4.2`**); every
   upstream release is a jump candidate; between jumps only security fixes
   and ledgered cherry-picks;
 - our delta is auditable at all times: `python3 dutchman/tools/base_delta.py`;
-- `exllamav3_ext` is bit-identical to upstream **until the first kernel
-  change** — the guard reports ext drift loudly, because it flips
-  distribution from "compatible with upstream wheels" to "install this fork".
-
-The fleet's serving containers pinned exllamav3 `v1.2.1`; `v1.2.1 → v1.3.0`
-is kernel-identical (upstream changed the conversion side — non-finite-H
-fallbacks — which is exactly what we want for pack rebuilds).
+- `exllamav3_ext` **differs from upstream since 2026-08-04** (the regime
+  flip announced in `UPSTREAM.md`): install this fork from source / our
+  wheels; the guard reports the live ext drift.
 
 ## Install
 
