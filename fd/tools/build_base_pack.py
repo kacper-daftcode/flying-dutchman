@@ -1,5 +1,5 @@
 """Rebuild the EXL3 serving base pack (exl3-l{NN}.safetensors + manifest)
-— reconstruction of the lost exl3-ab pack builder ([P] 2026-08-02; the
+— reconstruction of the lost original pack builder ([P] 2026-08-02; the
 original ran as __main__ and left no .pyc; format recovered from the
 old pack files + moe_w2_cubit.py's loader + quantize_exl3's out_tensors).
 
@@ -12,8 +12,8 @@ int16 packed trellis) + a manifest carrying per-tensor proxy_err and
 the deterministic seed. Matches the old pack byte-layout; only the
 `source` field differs (ds4-flash-0731).
 
-Run (container: /model = checkpoint, /capture = capture-0731,
-/out = pack dir, PYTHONPATH=/fd/dutchman/tools/srpoc, EXL3_REPO=/fd):
+Run (container: /model = checkpoint, /capture = captured Hessians,
+/out = pack dir, PYTHONPATH=/fd/fd/tools, EXL3_REPO=/fd):
     python3 build_base_pack.py --layers 0-14 --out /out
 """
 from __future__ import annotations

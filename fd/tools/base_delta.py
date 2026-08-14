@@ -12,7 +12,7 @@ Flying Dutchman is a fork; this script is the standing audit surface:
 
 Exit code is always 0 unless git itself fails; this guard informs, the
 contract (AGENTS.md) decides.
-Usage: python3 dutchman/tools/base_delta.py [--base TAG]
+Usage: python3 fd/tools/base_delta.py [--base TAG]
 """
 
 from __future__ import annotations

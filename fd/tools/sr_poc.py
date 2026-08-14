@@ -19,8 +19,8 @@ Metrics vs FP4-dequant ground truth (DS4 checkpoint = QAT, FP4 is exact):
   yrel   real-activation output rel-RMS on captured x (or generated h for w2)
   block  full SwiGLU expert block rel-RMS (w1,w3,w2 at a config vs exact)
 
-Runs inside the v024 serving container (see run_container.sh): /model =
-DS4 checkpoint, /capture = exl3-ab real-activation H+x, /poc = this dir.
+Runs inside a serving/tooling container: /model =
+DS4 checkpoint, /capture = captured real-activation H+x, /poc = this dir.
 """
 from __future__ import annotations
 

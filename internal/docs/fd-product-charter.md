@@ -1,4 +1,4 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1.9, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY; v1.7: połowa K223 bramki kroku 2 GREEN — krok 2 ZAMKNIĘTY; v1.8: dyrektywa usera — profil toru §13.2: baza 3INST (2,2,1) + Δ MUL1 (2,2,3), konwergencja z flotą; v1.9: cela §13.1 dla GLM-5.2 PASS — pierwsze packi z pełnego mastera, 1.85× poniżej NVFP4; NB: v1.8/v1.9 powstały równolegle po obu stronach — numeracja scalona merge'em wg kolejności na origin)
+# FD jako produkt publiczny — karta koncepcyjna (v1.9, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY; v1.7: połowa K223 bramki kroku 2 GREEN — krok 2 ZAMKNIĘTY; v1.8: dyrektywa usera — profil toru §13.2: baza 3INST (2,2,1) + Δ MUL1 (2,2,3), konwergencja z flotą; v1.9: cela §13.1 dla GLM-5.2 PASS — pierwsze packi z pełnego mastera, 1.85× poniżej NVFP4; NB: v1.8/v1.9 powstały równolegle po obu stronach — numeracja scalona merge'em wg kolejności na origin; v1.10: dyrektywa usera 2026-08-14 — D0.3 wykonane PRZED publikacją: split `dutchman/` → `fd/` (produkt) + `internal/` (flota), §15)
 
 Status: **OBOWIĄZUJE od v1.2** — krok 0 zamknięty aneksem (§12):
 wszystkie pozycje D0.1–D0.7 zatwierdzone (stanowiska stron z v1/v1.1
@@ -492,3 +492,42 @@ SKU buildu: RTX PRO 6000). Caveat jak w [R]: metryka offline
    blokują toru; wnioski zasilą bramki jakości kroku 6 (§7).
 6. Werdykty i pełne liczby probe'a: ledger Sintera
    `benchmarks/fd-3inst-base-probe-20260808/` (D0.5).
+
+## 15. Aneks v1.10 (2026-08-14) — układ produktowy wykonany (D0.3), prawo `fd/` ↔ `internal/`
+
+1. **Dyrektywa usera (2026-08-14): „zróbmy już docelowy układ z jasno
+   wydzielonym internal"** — D0.3 wykonane PRZED krokiem publikacji
+   (charter przewidywał wydzielenie przy publikacji; dyspozycja
+   właściciela przesuwa je na teraz, nazewnictwo finalne niżej =
+   rozstrzygnięcie aneksowe przewidziane w D0.3).
+2. **Układ**: produkt w `fd/{format, ref, kernels, tools}` (warstwy 1–4
+   karty; źródła kernelowe CUDA pozostają in-tree w
+   `exllamav3/exllamav3_ext` — build/JIT jak upstream; `fd/kernels` =
+   mapa warstwy + lab). Przestrzeń kampanii w `internal/{docs, gates,
+   rigs, probes, bench, launch, tools}` (dawne `dutchman/` w całości;
+   generyczny toolchain srpoc awansował do `fd/tools`, rigi rodzin
+   modeli, sondy, benche fleet-defaults, launchery, bramki konsumenckie
+   kroku 2 i dokumenty kampanii — do `internal/`). `d4_joint_ldlq`
+   awansowany z sond do `fd/tools` (zależność produkcyjna packów
+   heat-aware).
+3. **Prawo układu** (dopisane do `AGENTS.md`): nic w `fd/` nie może
+   nazywać hostów/boxów floty, nazw kontenerów/obrazów, klaimów GPU,
+   prywatnych store'ów wyników ani artefaktów konsumentów; `internal/`
+   może importować z `fd/` — nigdy odwrotnie.
+4. **Mechanika publikacji** (uściśla §8.5): publiczna wersja = świeża
+   historia od tagu na drzewie **bez `internal/`** (`rm -r internal/`);
+   `fd/` publikowalne w całości bez dalszych cięć. Nowe dokumenty
+   produktowe: `fd/format/SPEC.md` (spec pack-v3, warstwa 1 — oracle
+   normatywny dla semantyki bitowej), `fd/README.md` (mapa warstw),
+   `fd/kernels/README.md` (mapa linii kernelowych), `fd/tools/README.md`
+   (indeks toolchaina); przepis operacyjny labu przeniesiony do
+   `internal/docs/kernel-lab-operations.md`.
+5. Konsumenci nietknięci: glue Black Pearl ładuje exllamav3 z KORZENIA
+   forka (`EXL3_REPO=/fd`) i nie referencuje żadnej ścieżki `dutchman/`;
+   żywe kontenery montują worktree gałęzi m8 (drzewo sprzed splitu).
+   Launchery `internal/launch/*` ustawiają
+   `PYTHONPATH=/fd/fd/tools:/fd/fd/ref:/fd/internal/rigs`.
+6. Wykonanie: sesja [C] 2026-08-14 (wpisy w ledgerze koordynacyjnym
+   floty); walidacja po splicie — py_compile całości, konformancja CPU
+   PASS z nowych ścieżek, `fd/tools/base_delta.py` czysty (delta vs
+   baza = wyłącznie ext), smoke importów toolchaina w kontenerze.

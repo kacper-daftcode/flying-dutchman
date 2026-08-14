@@ -237,9 +237,9 @@ def main():
     ap.add_argument("--max-hot", type=int, default=96)
     ap.add_argument("--lam", type=float, default=0.0)
     ap.add_argument("--alloc-base", type=str, default="2,2,1",
-                    help="K bazy per projekcja w1,w3,w2 (prawo 0731: 2,2,1)")
+                    help="K bazy per projekcja w1,w3,w2 (production profile: 2,2,1)")
     ap.add_argument("--alloc-delta", type=str, default="2,2,3",
-                    help="K delty per projekcja w1,w3,w2 (prawo 0731: 2,2,3)")
+                    help="K delty per projekcja w1,w3,w2 (production profile: 2,2,3)")
     ap.add_argument("--validate-every", type=int, default=16)
     ap.add_argument("--force", action="store_true")
     args = ap.parse_args()

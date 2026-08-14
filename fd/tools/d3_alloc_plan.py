@@ -1,5 +1,5 @@
 """[R] 2026-08-03: D3 allocator v1 — the budget planner from
-dutchman/docs/d3-allocator-spec.md v1.2, with the OPERATING MODE as a
+internal/docs/d3-allocator-spec.md v1.2, with the OPERATING MODE as a
 first-class axis (user correction: gate+pool is not the only mode).
 
 Emits a versioned `alloc-plan.json` consumed by the pack builders
@@ -278,7 +278,7 @@ def main():
     ap.add_argument("--mode", choices=("fleet", "static", "stream"),
                     required=True)
     ap.add_argument("--reap-dir",
-                    default="/workspace/vllm-moet/internal/exl3-sr-poc/results")
+                    default=os.environ.get("FD_RESULTS", "/poc/results"))
     ap.add_argument("--out", default=None)
     ap.add_argument("--hidden", type=int, default=4096)
     ap.add_argument("--inter", type=int, default=2048)
