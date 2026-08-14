@@ -147,6 +147,25 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("exl3_moe_cpu_has_avx512_vnni", &exl3_moe_cpu_has_avx512_vnni, "exl3_moe_cpu_has_avx512_vnni");
     m.def("exl3_moe_cpu_has_avx512_vbmi", &exl3_moe_cpu_has_avx512_vbmi, "exl3_moe_cpu_has_avx512_vbmi");
     m.def("exl3_mgemm", &exl3_mgemm, "exl3_mgemm");
+    // Fork compatibility overload: v1.4.2 grew two trailing per-matrix-N
+    // args (size_n_list, c_ptrs) with C++ defaults that plain m.def does
+    // not expose to Python — every fleet caller (lab, srpoc bench, Black
+    // Pearl glue) passes the historical 16 positional args. Registered
+    // AFTER the full def so pybind tries the 18-arg form first; keeping
+    // upstream's line untouched keeps future base jumps conflict-free.
+    m.def("exl3_mgemm",
+        [] (const at::Tensor& A, const at::Tensor& B, at::Tensor& C,
+            const at::Tensor& suh, const at::Tensor& A_had, const at::Tensor& svh,
+            const c10::optional<at::Tensor>& indices,
+            const c10::optional<at::Tensor>& weights,
+            int K, int force_shape_idx, uint32_t mcg_mult, uint32_t mul1_mult,
+            int min_index, int max_index, int force_num_sms, int num_tokens)
+        {
+            return exl3_mgemm(A, B, C, suh, A_had, svh, indices, weights,
+                              K, force_shape_idx, mcg_mult, mul1_mult,
+                              min_index, max_index, force_num_sms, num_tokens);
+        },
+        "exl3_mgemm (16-arg fleet ABI overload)");
     m.def("hgemm", &hgemm, "hgemm");
     m.def("rope", &rope, "rope");
     m.def("gen_mrope_pos_ids", &gen_mrope_pos_ids, "gen_mrope_pos_ids");

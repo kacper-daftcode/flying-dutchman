@@ -102,8 +102,14 @@ uint64_t mgemm_autotune_hash
         h ^= v;
         h *= 1099511628211ull;
     };
-    mix((uint64_t) MIN(bszm_in, 24));
-    mix((uint64_t) MIN(bszm_out, 24));
+    // Fork: exact bszm keys (upstream v1.4.2 clamps both at 24, which
+    // buckets every batched-serving shape >=24 into ONE record — measured
+    // on the canonical DS4 layer step as +51%/+19% mgemm regressions at
+    // M=4/8 when the bucket's config is tuned by another member). The
+    // fleet's shape set is small and the disk cache persists via the
+    // torch-extensions anchor, so per-shape tuning is paid once ever.
+    mix((uint64_t) bszm_in);
+    mix((uint64_t) bszm_out);
     return h;
 }
 
