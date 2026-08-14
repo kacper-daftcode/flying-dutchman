@@ -71,18 +71,8 @@ uint64_t salt_hash(uint64_t hash)
     return hash;
 }
 
-std::filesystem::path disk_cache_path()
+std::filesystem::path disk_cache_base()
 {
-    const char* override_path = std::getenv("EXLLAMAV3_TUNE_CACHE");
-    if (override_path && override_path[0])
-    {
-        std::filesystem::path path = std::filesystem::path(override_path);
-        std::error_code ec;
-        if (std::filesystem::is_directory(path, ec))
-            return path / "coop_autotune_v1.bin";
-        return path;
-    }
-
     std::filesystem::path base;
     #ifdef _WIN32
     const char* local_app_data = std::getenv("LOCALAPPDATA");
@@ -100,8 +90,6 @@ std::filesystem::path disk_cache_path()
         else
             base = user_path;
     }
-
-    return base / "exllamav3" / "autotune" / "coop_autotune_v1.bin";
     #else
     const char* xdg = std::getenv("XDG_CACHE_HOME");
     if (xdg && xdg[0])
@@ -112,9 +100,55 @@ std::filesystem::path disk_cache_path()
         if (!home || !home[0]) return {};
         base = std::filesystem::path(home) / ".cache";
     }
-
-    return base / "exllamav3" / "autotune" / "coop_autotune_v1.bin";
     #endif
+    return base;
+}
+
+// Default location before the torch-extensions anchor below; still read
+// (and merged under the primary file) on load, so shapes tuned under the
+// old default keep working after an upgrade.
+std::filesystem::path legacy_disk_cache_path()
+{
+    std::filesystem::path base = disk_cache_base();
+    if (base.empty()) return {};
+    return base / "exllamav3" / "autotune" / "coop_autotune_v1.bin";
+}
+
+std::filesystem::path disk_cache_path()
+{
+    const char* override_path = std::getenv("EXLLAMAV3_TUNE_CACHE");
+    if (override_path && override_path[0])
+    {
+        std::filesystem::path path = std::filesystem::path(override_path);
+        std::error_code ec;
+        if (std::filesystem::is_directory(path, ec))
+            return path / "coop_autotune_v1.bin";
+        return path;
+    }
+
+    // Anchor the default inside the torch-extensions root. This extension
+    // is JIT-built through torch.utils.cpp_extension, so that root exists
+    // in every runtime that reaches this code — and container deployments
+    // already persist it as a volume (rebuilding the extension every boot
+    // costs minutes). A tune cache kept inside rides the same volume and
+    // survives container recreation with no extra configuration, so
+    // first-call autotune (30-120 s per new batch shape) is paid once, not
+    // once per container. EXLLAMAV3_TUNE_CACHE still overrides everything.
+    const char* torch_ext_env = std::getenv("TORCH_EXTENSIONS_DIR");
+    if (torch_ext_env && torch_ext_env[0])
+        return std::filesystem::path(torch_ext_env)
+            / "exllamav3-autotune" / "coop_autotune_v1.bin";
+
+    std::filesystem::path base = disk_cache_base();
+    if (!base.empty())
+    {
+        std::error_code ec;
+        std::filesystem::path torch_ext_root = base / "torch_extensions";
+        if (std::filesystem::is_directory(torch_ext_root, ec))
+            return torch_ext_root / "exllamav3-autotune" / "coop_autotune_v1.bin";
+    }
+
+    return legacy_disk_cache_path();
 }
 
 bool read_disk_header(std::ifstream& in)
@@ -128,12 +162,8 @@ bool read_disk_header(std::ifstream& in)
     return true;
 }
 
-void load_disk_cache_locked()
+void load_disk_cache_file_locked(const std::filesystem::path& path)
 {
-    if (disk_cache_loaded) return;
-    disk_cache_loaded = true;
-
-    std::filesystem::path path = disk_cache_path();
     if (path.empty() || !std::filesystem::exists(path)) return;
 
     std::ifstream in(path, std::ios::binary);
@@ -160,6 +190,21 @@ void load_disk_cache_locked()
         disk_cache.size()
     );
     #endif
+}
+
+void load_disk_cache_locked()
+{
+    if (disk_cache_loaded) return;
+    disk_cache_loaded = true;
+
+    std::filesystem::path path = disk_cache_path();
+    // Shapes tuned under the pre-anchor default keep working: read the
+    // legacy file first, then the primary on top (primary wins on
+    // duplicate hashes). New records append to the primary only.
+    std::filesystem::path legacy = legacy_disk_cache_path();
+    if (!legacy.empty() && legacy != path)
+        load_disk_cache_file_locked(legacy);
+    load_disk_cache_file_locked(path);
 }
 
 void append_disk_cache_locked(const DiskCacheRecordV1& record)

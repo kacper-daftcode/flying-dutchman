@@ -125,10 +125,19 @@ calls to fill the GPU; batching is what restores utilization there). The K thres
 to one above the int8 path's per-arch K cap (see `EXL3_INT8_GEMV_MAX_K`); setting it explicitly
 pins it on every device.
 
-### `EXLLAMAV3_TUNE_CACHE` (default: platform cache dir)
+### `EXLLAMAV3_TUNE_CACHE` (default: torch-extensions root, else platform cache dir)
 
 Override the path of the on-disk autotune cache for the cooperative GEMM kernels (kernel shape
-selection results, persisted across runs).
+selection results, persisted across runs). May point at a file or a directory (a directory gets
+`coop_autotune_v1.bin` inside).
+
+Default resolution when unset, in order: `$TORCH_EXTENSIONS_DIR/exllamav3-autotune/` when that
+variable is set; else `<cache base>/torch_extensions/exllamav3-autotune/` when the
+torch-extensions root exists (it does wherever this extension was JIT-built — and containers
+typically persist that directory as a volume to skip extension rebuilds, so the tune cache then
+survives container recreation for free); else the legacy `<cache base>/exllamav3/autotune/`.
+A cache file present at the legacy path is still read and merged on load, so shapes tuned under
+the old default keep working.
 
 ## Sampling
 
