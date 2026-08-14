@@ -109,7 +109,13 @@ def check_cpu(out):
 
 def check_ext(out):
     import torch
-    from exl3_import import load_exl3
+    try:
+        from exl3_import import load_exl3
+    except ImportError:  # standalone run: the loader lives in fd/tools
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+        from exl3_import import load_exl3
     _Q, ext = load_exl3()
     dev = "cuda:0"
     rng = np.random.default_rng(0x0807)

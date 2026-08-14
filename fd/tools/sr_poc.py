@@ -44,7 +44,10 @@ DEV = "cuda:0"
 SEED0 = 1234
 SWIGLU_LIMIT = 10.0
 X_EVAL_ROWS = 4096          # rows of real x used for functional metrics
-RESULTS = "/poc/results"
+# Results home: the fleet's containers mount the private results store at
+# /poc (code here, numbers there — the fork contract); override for any
+# other environment.
+RESULTS = os.environ.get("FD_RESULTS", "/poc/results")
 
 E2M1 = torch.tensor(
     [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0,

@@ -27,7 +27,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 
 # Fork-owned paths: not part of the upstream-tree delta by definition.
-FORK_ONLY = ["dutchman", "README.md", "NOTICE", "AGENTS.md", "UPSTREAM.md"]
+FORK_ONLY = ["fd", "internal",
+             "README.md", "NOTICE", "AGENTS.md", "UPSTREAM.md"]
 
 EXT_PREFIX = "exllamav3/exllamav3_ext/"
 

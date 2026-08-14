@@ -5,9 +5,11 @@ A hard fork of exllamav3 (https://github.com/turboderp-org/exllamav3),
 MIT License, Copyright (c) 2025 Turboderp. The base tree, the EXL3 trellis
 quantization format and the exllamav3_ext kernels are upstream's work.
 
-This fork's original contributions: the `dutchman/` tree — the 2-pass
-(base + residual-Δ) pack toolchain (delta-pack builder, shared-domain SR
-quality probes, GEMM benches, container drivers) — and any in-tree format or
-kernel modifications recorded in UPSTREAM.md from their first commit.
+This fork's original contributions: the `fd/` tree — the pack-format
+specification, the CPU reference + conformance vectors, the kernel-lab
+harness and the 2-pass (base + residual-Δ) conversion toolchain — and the
+in-tree format/kernel work inside `exllamav3/exllamav3_ext` recorded in
+UPSTREAM.md from its first commit (decode-wave serving path, dual-plan MoE,
+autotune fixes).
 
 Model weights are not included or redistributed.

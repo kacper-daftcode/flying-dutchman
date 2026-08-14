@@ -3,7 +3,7 @@
 One repo, normal git, fleet rules. This is the exllamav3 fork; the vLLM fork
 (Black Pearl) has its own contract — read both if you work across the
 serving boundary. Since charter v1.2 (D0.6,
-`dutchman/docs/fd-product-charter.md`) **Sinter**
+`internal/docs/fd-product-charter.md`) **Sinter**
 (kacper-daftcode/sinter, Metal/Apple Silicon) is the third contract
 party: FD is becoming the published format/kernel/toolchain product,
 with Black Pearl and Sinter as its first consumers on CUDA and Metal
@@ -14,9 +14,14 @@ respectively.
 | | |
 |---|---|
 | trunk | `main` |
-| base | pinned exllamav3 release tag — see `UPSTREAM.md` (currently `v1.3.0`) |
-| layout | exllamav3 tree at root; everything fork-specific under `dutchman/` |
+| base | pinned exllamav3 release tag — see `UPSTREAM.md` (currently `v1.4.2`) |
+| layout | exllamav3 tree at root; the **product** under `fd/` (format spec, CPU ref + conformance, kernel lab, toolchain — publishable in full); everything fleet-internal under `internal/` (docs, consumer gates, model-family rigs, probes, benches, launchers — the publication cut is `rm -r internal/` + fresh history, charter §8.5/annex v1.10) |
 | identity | `git -c user.name=flying-dutchman -c user.email=fd@local commit …` |
+
+**The `fd/` ↔ `internal/` law:** nothing under `fd/` may name fleet hosts,
+boxes, container/image names, GPU claims, private result stores or consumer
+artifacts; anything that must gets written under `internal/`. `internal/`
+may import from `fd/` (tools, ref) — never the reverse.
 
 Remotes: `upstream` = turboderp-org/exllamav3 (full refspec — do not narrow
 it); `origin` = the fleet's fork on GitHub.
@@ -25,12 +30,15 @@ it); `origin` = the fleet's fork on GitHub.
 
 | change | rule |
 |---|---|
-| conversion / pack tooling | `dutchman/tools/srpoc/` — keep scripts runnable inside the fleet's serving containers (the stub-import pattern in `exl3_import.py`) |
-| format / kernel work (`exllamav3/exllamav3_ext/**`, quantizer) | in-tree, normal commits — but the FIRST ext change is a distribution regime flip (fork wheels / source installs); announce it in `UPSTREAM.md` before landing |
+| conversion / pack tooling (generic, stable CLI) | `fd/tools/` — keep scripts runnable inside the fleet's serving containers (the stub-import pattern in `exl3_import.py`); flat imports, `PYTHONPATH` = `fd/tools` (+ `fd/ref` for conformance) |
+| format spec / CPU ref / conformance | `fd/format/`, `fd/ref/` — layer-1/2 product; spec changes through charter annexes (§11) |
+| model-family rigs, capture, probes, fleet benches/launchers, consumer gates | `internal/{rigs,probes,bench,launch,gates}/` |
+| campaign docs, charters, briefs, sync notes | `internal/docs/` |
+| format / kernel work (`exllamav3/exllamav3_ext/**`, quantizer) | in-tree, normal commits — the ext distribution regime flip is announced in `UPSTREAM.md` (2026-08-04) |
 | base jumps & backports | ledger row in `UPSTREAM.md`, always (`git cherry-pick -x` for backports) |
-| experiment results / session scraps | NOT here — the Moet `internal/` system remains the session-notes home |
+| experiment results / session scraps | NOT here — the Moet `internal/` system remains the session-notes home (numbers private, D0.5) |
 
-Run `python3 dutchman/tools/base_delta.py` before pushing.
+Run `python3 fd/tools/base_delta.py` before pushing.
 
 ## Division of labor (do not blur it)
 
@@ -55,9 +63,13 @@ force-push on `main`. GPU and container claims go through the coordination
 ledger in vLLM-Moet's `internal/` (the box-wide system of record); re-check
 `docker ps` + `nvidia-smi` in the same command that launches.
 
-## Provenance of the srpoc toolchain
+## Provenance of the toolchain
 
 Promoted 2026-08-01 from vLLM-Moet `internal/exl3-sr-poc/` (session M/O
-research line). The fork copy is canonical from that date; the internal copy
-is frozen (a MOVED pointer marks it). Experiment RESULTS stayed in
-`internal/` — only code moved.
+research line) into `dutchman/tools/srpoc/`; the fork copy is canonical from
+that date and the internal copy is frozen (a MOVED pointer marks it).
+On 2026-08-14 (charter annex v1.10, user directive) `dutchman/` was split
+into the product tree `fd/` and the campaign space `internal/` — the
+generic toolchain lives in `fd/tools/`, the model-family rigs in
+`internal/rigs/`. Experiment RESULTS stayed in vLLM-Moet `internal/` — only
+code ever moved.

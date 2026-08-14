@@ -54,7 +54,7 @@ docker run -d --init --name "$NAME" --gpus "\"device=$GPU\"" \
   -v "$CAPTURE":/capture:ro \
   "${LAB_MOUNTS[@]}" \
   -v /workspace/vllm-moet/internal/exl3-sr-poc:/poc \
-  -e PYTHONPATH=/fd/dutchman/tools/srpoc \
+  -e PYTHONPATH=/fd/fd/tools:/fd/fd/ref:/fd/internal/rigs \
   -e EXL3_REPO=/fd \
   -e MAX_JOBS=32 \
   -e TORCH_CUDA_ARCH_LIST=12.0 \

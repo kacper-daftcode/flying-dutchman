@@ -1487,7 +1487,7 @@ def quantize_exl3_batch(
         # RNG state of each explicitly seeded tensor is preserved and resumed when
         # sv is drawn, making the batch output byte-identical to the scalar path.
         # The default 0 preserves v1.3.0 batch behavior bit-for-bit (symmetric
-        # byte-parity gate: dutchman/docs/fd-product-charter.md section 7).
+        # byte-parity gate: internal/docs/fd-product-charter.md section 7).
         rng_exact_batch = os.environ.get("FD_RNG_EXACT_BATCH", "0") == "1"
         post_finalize_rng_states = {}
         batch_idx = []
