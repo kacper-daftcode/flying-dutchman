@@ -15,7 +15,7 @@ respectively.
 |---|---|
 | trunk | `main` |
 | base | pinned exllamav3 release tag — see `UPSTREAM.md` (currently `v1.4.2`) |
-| layout | exllamav3 tree at root; the **product** under `fd/` (format spec, CPU ref + conformance, kernel lab, toolchain — publishable in full); everything fleet-internal under `internal/` (docs, consumer gates, model-family rigs, probes, benches, launchers — the publication cut is `rm -r internal/` + fresh history, charter §8.5/annex v1.10) |
+| layout | exllamav3 tree at root; the **product** under `fd/` — everything USEFUL is product: format spec, CPU ref + conformance + gates, kernel lab + benches, toolchain incl. model-family rigs/builders (publishable in full); `internal/` holds ONLY the agents' kitchen: campaign docs, resolved probes, fleet launchers (publication cut = `rm -r internal/` + fresh history; charter annexes v1.10/v1.11) |
 | identity | `git -c user.name=flying-dutchman -c user.email=fd@local commit …` |
 
 **The `fd/` ↔ `internal/` law:** nothing under `fd/` may name fleet hosts,
@@ -30,9 +30,12 @@ it); `origin` = the fleet's fork on GitHub.
 
 | change | rule |
 |---|---|
-| conversion / pack tooling (generic, stable CLI) | `fd/tools/` — keep scripts runnable inside the fleet's serving containers (the stub-import pattern in `exl3_import.py`); flat imports, `PYTHONPATH` = `fd/tools` (+ `fd/ref` for conformance) |
-| format spec / CPU ref / conformance | `fd/format/`, `fd/ref/` — layer-1/2 product; spec changes through charter annexes (§11) |
-| model-family rigs, capture, probes, fleet benches/launchers, consumer gates | `internal/{rigs,probes,bench,launch,gates}/` |
+| conversion / pack tooling (stable CLI) | `fd/tools/` — keep scripts runnable inside the fleet's serving containers (the stub-import pattern in `exl3_import.py`); flat imports, `PYTHONPATH` = `fd/tools` (+ `fd/ref`, `fd/tools/rigs`) |
+| model-family capture / grids / family builders | `fd/tools/rigs/` — product; fleet paths only as overridable env/arg defaults pointing at the generic mounts (`/model`, `/capture`, `/corpus`, `FD_RESULTS`) |
+| format spec / CPU ref / conformance / gates | `fd/format/`, `fd/ref/` — layer-1/2 product; spec changes through charter annexes (§11) |
+| standalone benches | `fd/kernels/bench/` |
+| resolved research probes (charter-cert machinery) | `internal/probes/` |
+| fleet launchers | `internal/launch/` |
 | campaign docs, charters, briefs, sync notes | `internal/docs/` |
 | format / kernel work (`exllamav3/exllamav3_ext/**`, quantizer) | in-tree, normal commits — the ext distribution regime flip is announced in `UPSTREAM.md` (2026-08-04) |
 | base jumps & backports | ledger row in `UPSTREAM.md`, always (`git cherry-pick -x` for backports) |

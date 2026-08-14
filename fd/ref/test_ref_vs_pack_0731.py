@@ -23,8 +23,8 @@ import re
 import sys
 from pathlib import Path
 
-_FD = Path(__file__).resolve().parents[2] / "fd"
-sys.path[:0] = [str(_FD / "ref"), str(_FD / "tools")]
+# exl3_cpu_ref is same-dir; the ext stub-loader lives in fd/tools.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import numpy as np
 import torch

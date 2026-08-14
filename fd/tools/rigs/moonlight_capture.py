@@ -8,7 +8,7 @@ sr_poc-compatible: H_layer{NN}.pt {"H": sum xx^T fp32, "count": N},
 x_layer{NN}.pt fp16 [cap, H] — NN = MoE ordinal (transformer layer
 NN + first_k_dense_replace).
 
-Run (container: /model = Moonlight, /corpus = vllm-moet/internal ro,
+Run (container: /model = Moonlight, /corpus = corpus dir (ro),
 /capture = output rw):
     python3 moonlight_capture.py [--max-chunks N] [--sample-cap 24576]
 """

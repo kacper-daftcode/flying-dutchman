@@ -16,9 +16,26 @@ Flat imports: run everything with `PYTHONPATH` pointing at this directory
 | `reap_score.py` | expert-importance scorer (frequency vs gate-weighted contribution), allocator input |
 | `validate_base_pack.py` | pack → reconstruction parity checks |
 | `canonical_safetensors.py` | canonical safetensors headers (sorted keys, 8-aligned data): verify / atomic canonicalize / selftest — makes the file SHA a usable secondary fingerprint |
+| `p5_defense.py` | winning-token defense-curve driver (paired argmax scoring of base rungs vs an exact reference over any OpenAI-compatible endpoint): defense / coverage / silent-flip / fire-rate per confidence threshold |
 | `base_delta.py` | the fork's standing audit: in-tree delta vs the pinned upstream base tag (reads the tag from `UPSTREAM.md`) |
 
-Model-family capture rigs, comparison grids and the fleet's container
-launchers are not part of the product tree; the toolchain here consumes
-their outputs through the documented mount conventions (`/model`,
-`/capture`, `/poc/results`) or explicit CLI paths.
+## rigs/ — model-family capture, comparison and pack rigs
+
+Everything a family needs to go from checkpoint to packs: Hessian +
+activation capture, quality grids against official baselines, and the
+family pack builders. Paths follow the mount conventions (`/model`,
+`/capture`, `/corpus`, results under `FD_RESULTS`) and are overridable
+per file.
+
+| family | files |
+|---|---|
+| DeepSeek-V4-Flash | `capture_hidden.py` (capture via the checkpoint's reference impl, reconstructed from its sourceless bytecode) |
+| GLM-5.2 | `glm52_capture.py`, `glm52_grid.py`, `glm_loader.py`, `build_glm_{base,delta}_pack.py` (FP8 master, 75 MoE layers) |
+| Kimi-K3 | `k3_capture.py` (latent-space H, mxfp4 dequant byte-parity smoke), `k3_loader.py`, `build_k3_{base,delta}_pack.py` (896 routed experts, SiTU activation) |
+| Moonlight-16B | `moonlight_capture.py`, `moonlight_grid.py` (BF16 master + fp4cast comparator) |
+| Qwen3.6-35B | `qwen36_capture.py`, `qwen36_grid.py` (real modelopt-NVFP4 baseline) |
+| generic studies | `alloc_grid.py` (per-projection K-mix quality grid — the allocator's curve input), `lookahead_study.py` (routing-lookahead recall for prefetch design) |
+
+The fleet's container launchers stay out of the product tree
+(`internal/launch/`); every tool here runs in any environment that
+provides the documented mounts.

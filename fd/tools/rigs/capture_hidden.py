@@ -16,8 +16,8 @@ Usage:
 
 RECONSTRUCTED SOURCE ([R] 2026-08-03): the original capture_hidden.py died
 in the 07-29 box-reboot vanish (only __pycache__ survived); this file is a
-1:1 reconstruction from the sourceless bytecode kept at vllm-moet
-internal/exl3-ab-tools/capture_hidden.pyc (CPython 3.12) — the [P] TODO in
+1:1 reconstruction from the sourceless bytecode of the checkpoint
+tooling (capture_hidden.pyc, CPython 3.12) — the [P] TODO in
 that directory's README. Paths stay HARDCODED like the original; bind-mount
 the desired checkpoint/output over them in the container namespace (the
 0731 capture was produced exactly that way). Validated: structural
@@ -36,12 +36,13 @@ import types
 import numpy as np
 import torch
 
-CKPT = "/workspace/ds4flash-official"
+# Mount/env conventions; every path is overridable.
+CKPT = os.environ.get("CAPTURE_CKPT", "/model")
 INFER = os.path.join(CKPT, "inference")
-OUT = "/workspace/exl3-ab/capture"
-CORPUS = "/workspace/vllm-moet/internal/corpus_coding.json"
-DOC_GLOB = "/workspace/vllm-moet/internal/*.md"
-SPLIT_AT = 22
+OUT = os.environ.get("CAPTURE_OUT", "/capture")
+CORPUS = os.environ.get("CAPTURE_CORPUS", "/corpus/corpus.json")
+DOC_GLOB = os.environ.get("CAPTURE_DOC_GLOB", "/corpus/*.md")
+SPLIT_AT = int(os.environ.get("CAPTURE_SPLIT_AT", "22"))
 
 
 def _hadamard_transform(x, scale=1.0):

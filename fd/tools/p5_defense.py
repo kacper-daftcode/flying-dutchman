@@ -26,8 +26,8 @@ import random
 import time
 import urllib.request
 
-RESULTS = "/workspace/vllm-moet/internal/exl3-sr-poc/results"
-DATASET = "/root/.cache/llm_decode_bench/datasets/gpqa_diamond.jsonl"
+RESULTS = os.environ.get("FD_RESULTS", "/poc/results")
+DATASET = os.environ.get("P5_DATASET", "/corpus/gpqa_diamond.jsonl")
 MC = "ABCDEFGHIJ"
 PROMPT_TEMPLATE = (
     "Answer the following multiple-choice question.\n\n"

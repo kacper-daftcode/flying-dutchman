@@ -28,7 +28,7 @@ Semantics guards (verified in the checkpoint's modeling_kimi_linear.py):
     fought the same override with its belt-and-braces loop).
   - mxfp4 dequant (weight_packed u8 nibble pairs + weight_scale e8m0,
     group 32 along in-features): lo nibble = even element; canonical
-    reference = kimi-k3-analysis/dequant_subset6.py; --smoke checks
+    reference = $K3_KIT/dequant_subset6.py; --smoke checks
     byte-equivalence of our dequant against it (no fla needed).
 
 Run host requirements (master + GPU): fla-core (KDA Triton ops),
@@ -57,8 +57,8 @@ import torch
 
 MODEL = os.environ.get("K3_MODEL", "/k3/master")
 OUT = os.environ.get("K3_CAPTURE_OUT", "/k3/k3-capture")
-CORPUS_DIR = os.environ.get("CORPUS_DIR", "/workspace/vllm-moet/internal")
-KIT = os.environ.get("K3_KIT", "/workspace/kimi-k3-analysis")
+CORPUS_DIR = os.environ.get("CORPUS_DIR", "/corpus")
+KIT = os.environ.get("K3_KIT", "/kit")
 DEV = os.environ.get("K3_DEV", "cuda:0")
 CHUNK = 2048
 MIN_CHUNK = 64
@@ -72,7 +72,7 @@ E2M1 = torch.tensor(
 def dequant_mxfp4(packed: torch.Tensor, scale: torch.Tensor,
                   dev: str = "cpu") -> torch.Tensor:
     """[N, K/2] u8 (lo nibble = even k) + [N, K/32] u8 e8m0 -> [N, K] f32.
-    Mirrors the canonical kimi-k3-analysis/dequant_subset6.py."""
+    Mirrors the canonical dequant_subset6.py from the K3 analysis kit ($K3_KIT)."""
     w = packed.view(torch.uint8).to(dev)
     s = scale.view(torch.uint8).to(dev)
     lo = (w & 0xF).long()
@@ -223,7 +223,7 @@ def build_chunks(tok, max_chunks: int) -> list[torch.Tensor]:
 def smoke() -> None:
     """Box-side validation without the master, GPU or fla:
     (1) our mxfp4 dequant is byte-equal to the canonical
-        kimi-k3-analysis/dequant_subset6.dequant on real expert tensors;
+        $K3_KIT/dequant_subset6.dequant on real expert tensors;
     (2) the SiTU expert block runs finite on the REAL routed layer-1 dump
         (x_lat + topk + expert weights from l1-experts-routed.pt)."""
     # dequant_subset6.py runs module-level code at import (loads /model6);

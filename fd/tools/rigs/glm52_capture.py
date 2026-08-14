@@ -22,7 +22,7 @@ Semantics guards (footguns from the handoff):
   - `indexer.weights_proj` is cast to fp32 after load, mirroring
     _keep_in_fp32_modules of the HF loader.
 
-Run (venv with transformers >= 5.11, e.g. /workspace/venvs/glmrig):
+Run (venv with transformers >= 5.11):
   python3 glm52_capture.py --dry-run          # layer-0+MoE smoke, no corpus
   python3 glm52_capture.py                    # full capture
   python3 glm52_capture.py --layers-check     # key-coverage audit only
@@ -41,9 +41,9 @@ import time
 
 import torch
 
-MODEL = os.environ.get("GLM_MODEL", "/workspace/glm-5.2-fp8")
-OUT = os.environ.get("GLM_CAPTURE_OUT", "/workspace/glm52-capture")
-CORPUS_DIR = os.environ.get("CORPUS_DIR", "/workspace/vllm-moet/internal")
+MODEL = os.environ.get("GLM_MODEL", "/model")
+OUT = os.environ.get("GLM_CAPTURE_OUT", "/capture")
+CORPUS_DIR = os.environ.get("CORPUS_DIR", "/corpus")
 DEV = os.environ.get("GLM_DEV", "cuda:0")
 CHUNK = 2048
 MIN_CHUNK = 64

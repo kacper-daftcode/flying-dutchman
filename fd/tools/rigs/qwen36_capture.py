@@ -15,9 +15,9 @@ transformer layer index (mapping.json still emitted).
 
 Run (bare-host process = GPU claim per ledger protocol):
     CUDA_VISIBLE_DEVICES=5 python3 qwen36_capture.py \
-        --model /root/models/qwen36-35b-a3b \
-        --corpus-dir /workspace/vllm-moet/internal \
-        --out /root/qwen36-capture [--max-chunks 100]
+        --model /model \
+        --corpus-dir /corpus \
+        --out /capture [--max-chunks 100]
 """
 from __future__ import annotations
 
@@ -52,11 +52,11 @@ def build_corpus(tok, corpus_dir: str, max_chunks: int) -> list[torch.Tensor]:
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="/root/models/qwen36-35b-a3b")
-    ap.add_argument("--corpus-dir", default="/workspace/vllm-moet/internal")
+    ap.add_argument("--model", default=os.environ.get("CAPTURE_CKPT", "/model"))
+    ap.add_argument("--corpus-dir", default=os.environ.get("CAPTURE_CORPUS_DIR", "/corpus"))
     ap.add_argument("--max-chunks", type=int, default=0)
     ap.add_argument("--sample-cap", type=int, default=24576)
-    ap.add_argument("--out", default="/root/qwen36-capture")
+    ap.add_argument("--out", default=os.environ.get("CAPTURE_OUT", "/capture"))
     args = ap.parse_args()
     torch.set_grad_enabled(False)
 

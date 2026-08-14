@@ -19,7 +19,7 @@ CAPTURE=/workspace/exl3-ab/capture-0731 \
 The launcher mounts the fork at `/fd`, the private results store at
 `/poc` (results home `/poc/results` — `sr_poc.RESULTS`, overridable via
 `FD_RESULTS`), real packs at `/basepack` + `/delta-pack`, and sets
-`PYTHONPATH=/fd/fd/tools:/fd/fd/ref:/fd/internal/rigs`.
+`PYTHONPATH=/fd/fd/tools:/fd/fd/ref:/fd/fd/tools/rigs`.
 
 Typical in-container commands:
 

@@ -1,4 +1,4 @@
-# FD jako produkt publiczny — karta koncepcyjna (v1.9, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY; v1.7: połowa K223 bramki kroku 2 GREEN — krok 2 ZAMKNIĘTY; v1.8: dyrektywa usera — profil toru §13.2: baza 3INST (2,2,1) + Δ MUL1 (2,2,3), konwergencja z flotą; v1.9: cela §13.1 dla GLM-5.2 PASS — pierwsze packi z pełnego mastera, 1.85× poniżej NVFP4; NB: v1.8/v1.9 powstały równolegle po obu stronach — numeracja scalona merge'em wg kolejności na origin; v1.10: dyrektywa usera 2026-08-14 — D0.3 wykonane PRZED publikacją: split `dutchman/` → `fd/` (produkt) + `internal/` (flota), §15)
+# FD jako produkt publiczny — karta koncepcyjna (v1.9, 2026-08-08 — v1: propozycja strony Sinter; v1.1: stanowisko i poprawki strony floty; v1.2: aneks D0, krok 0 zamknięty; v1.3: dyrektywy floty — polityka masterów, 2-pass u Sintera; v1.4: werdykty floty kroku 1 — C2 PASS, prowieniencja SKU; v1.5: warstwa 2 wylądowała, połowa 0731 bramki kroku 2 GREEN; v1.6: C1 PASS na SKU buildu — krok 1 ZAMKNIĘTY; v1.7: połowa K223 bramki kroku 2 GREEN — krok 2 ZAMKNIĘTY; v1.8: dyrektywa usera — profil toru §13.2: baza 3INST (2,2,1) + Δ MUL1 (2,2,3), konwergencja z flotą; v1.9: cela §13.1 dla GLM-5.2 PASS — pierwsze packi z pełnego mastera, 1.85× poniżej NVFP4; NB: v1.8/v1.9 powstały równolegle po obu stronach — numeracja scalona merge'em wg kolejności na origin; v1.10: dyrektywa usera 2026-08-14 — D0.3 wykonane PRZED publikacją: split `dutchman/` → `fd/` (produkt) + `internal/` (flota), §15; v1.11: korekta usera 2026-08-14 — „publikujemy buildery i wszystkie przydatne rzeczy, internal chowa tylko kuchnię pracy agentów": rigi/buildery rodzin, bramki konsumenckie, benche i p5 awansują do `fd/`, §15a)
 
 Status: **OBOWIĄZUJE od v1.2** — krok 0 zamknięty aneksem (§12):
 wszystkie pozycje D0.1–D0.7 zatwierdzone (stanowiska stron z v1/v1.1
@@ -531,3 +531,29 @@ SKU buildu: RTX PRO 6000). Caveat jak w [R]: metryka offline
    floty); walidacja po splicie — py_compile całości, konformancja CPU
    PASS z nowych ścieżek, `fd/tools/base_delta.py` czysty (delta vs
    baza = wyłącznie ext), smoke importów toolchaina w kontenerze.
+
+### 15a. Aneks v1.11 (2026-08-14) — korekta usera: granica produkt/kuchnia
+
+1. **Korekta (user):** „chcemy publikować buildery i wszystkie
+   przydatne rzeczy; internal chowa tylko kuchnię pracy agentów".
+   Kryterium podziału przestaje być „fleet-specyficzne vs generyczne",
+   a staje się **„użyteczne dla świata vs kuchnia"**.
+2. **Awanse do `fd/`:** bramki konsumenckie kroku 2
+   (`test_ref_vs_pack_0731.py`, `test_ref_vs_k223.py` → `fd/ref/` —
+   wzorce walidacji packów i certyfikacji nowego backendu), rigi rodzin
+   modeli w komplecie (`fd/tools/rigs/`: capture DS4/GLM-5.2/K3/
+   Moonlight/Qwen3.6, grids porównawcze, loadery, buildery rodzin,
+   `alloc_grid`, `lookahead_study`), benche standalone
+   (`fd/kernels/bench/`), driver krzywych obrony `p5_defense.py`
+   (`fd/tools/`).
+3. **Sanityzacja przy awansie:** wszystkie fleet-defaulty ścieżek
+   zamienione na generyczne konwencje mountów (`/model`, `/capture`,
+   `/corpus`, `/kit`, `FD_RESULTS`) z env-override; wzmianki nazywające
+   prywatne katalogi w docstringach zgeneralizowane. Prawo czystości
+   `fd/` bez zmian, wymuszane skanem tokenów.
+4. **`internal/` po korekcie = wyłącznie kuchnia:** `docs/` (charter,
+   kampanie, briefy, pack-sync, specyfikacje z liczbami floty),
+   `probes/` (rozstrzygnięte sondy, maszyneria cel certyfikacyjnych),
+   `launch/` (launchery kontenerów floty). Mechanika publikacji bez
+   zmian (cięcie = `rm -r internal/` + świeża historia).
+5. PYTHONPATH kontenerów: `/fd/fd/tools:/fd/fd/ref:/fd/fd/tools/rigs`.

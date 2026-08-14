@@ -51,17 +51,11 @@ from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 
-import sys
-from pathlib import Path
-
-_FD_REF = Path(__file__).resolve().parents[2] / "fd" / "ref"
-sys.path.insert(0, str(_FD_REF))
-
 from exl3_cpu_ref import (bit_exact_nanclass, dequant, hadamard_128,
                           rel_band, reconstruct)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-GOLDEN = str(_FD_REF / "golden")
+GOLDEN = os.path.join(HERE, "golden")
 
 MUL1_ORACLE_CB = 2      # exl3_cpu_ref codebook id
 MUL1_SIDECAR_CB = 1     # SNTEXL3 InfExl3Codebook value

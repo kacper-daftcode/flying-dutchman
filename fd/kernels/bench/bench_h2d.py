@@ -14,7 +14,7 @@ steals copy-engine/SM bandwidth. Measured here:
 
 Run on the streaming target class (5090):
     CUDA_VISIBLE_DEVICES=7 python3 bench_h2d.py \
-        --out /workspace/vllm-moet/internal/exl3-sr-poc/results/bench_h2d_5090.json
+        --out <results>/bench_h2d.json
 """
 from __future__ import annotations
 

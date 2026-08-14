@@ -18,6 +18,14 @@ long as layer-2 conformance and the perf gates stay green.
 `perfgate.py` (3% regression gate against a baseline JSON, append-only
 perf ledger), `sassdiff.sh`, `ncu.sh`, `nsys.sh`.
 
+## Standalone benches (`fd/kernels/bench/`)
+
+Pre-lab measurement tools, still useful on their own: `bench_gemm.py`
+(decode-shape GEMM timing + pack→GEMM storage-path parity),
+`bench_mgemm_decode.py` (per-plan serving-unit timing at decode shapes),
+`bench_h2d.py` (sustained host-to-device bandwidth under concurrent
+compute — the paging envelope).
+
 A kernel change is DONE only when: parity is green (including real-pack
 gates), perfgate is green, the hot-loop assembler diff was reviewed, and
 before/after numbers are recorded in the commit message.

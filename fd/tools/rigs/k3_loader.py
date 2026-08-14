@@ -6,7 +6,7 @@ Expert projections live in LATENT space (routed_expert_hidden_size
 3584 <-> moe_intermediate 3072) as mxfp4 g32 pairs
 `.weight_packed` (u8 nibbles, low = even k) + `.weight_scale`
 (u8 e8m0): w = e2m1[nib] * 2^(scale-127), group 32 along in-features —
-byte-equal to the canonical kimi-k3-analysis/dequant_subset6.py
+byte-equal to the canonical dequant_subset6.py of the K3 analysis kit
 (validated in k3_capture --smoke).
 
 Key map: w1 = gate (latent->I), w3 = up (latent->I), w2 = down
