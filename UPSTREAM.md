@@ -10,7 +10,7 @@ backports between jumps, and the jump log. Append-only.
 
 | | |
 |---|---|
-| **base tag** | `v1.3.0` (turboderp-org/exllamav3, 2026-07-31) |
+| **base tag** | `v1.4.2` (turboderp-org/exllamav3, merged 2026-08-14 on user directive) |
 | **in-tree delta vs base** | run `python3 dutchman/tools/base_delta.py` for the live report |
 | **compiled ext delta** | **FLIPPED 2026-08-04** (kernel campaign, track 1): `exllamav3_ext` now differs from the upstream `v1.3.0` wheel — install this fork from source / our wheels; upstream wheels are no longer drop-in. First change: `force_num_sms=-1` autotune poisoning fix in `exl3_gemm`/`exl3_mgemm` (silent 26x single-B degradation when callers follow the `force_shape_idx=-1` auto convention; upstream PR planned). `base_delta.py` reports the live ext drift |
 | **serving pin context** | the fleet's serving containers pinned exllamav3 `v1.2.1`; session-O assessed `v1.2.1 → v1.3.0` as kernel-identical in the window (conversion-side gains: non-finite-H fallbacks). Adopting `v1.3.0` for serving is a recipes-level bump on the Black Pearl side |
@@ -34,6 +34,7 @@ backports between jumps, and the jump log. Append-only.
 | date | from → to | reason | notes |
 |---|---|---|---|
 | 2026-08-01 | — → v1.3.0 | fork creation on the newest release | conversion adopts the v1.3.0 Hessian robustness immediately; kernels unchanged vs the v1.2.1 serving pin |
+| 2026-08-14 | v1.3.0 → v1.4.2 | user directive (charter §1.2 killed inbound jumps as doctrine — this is an explicit owner-ordered adoption); carries DeepseekV4 architecture support (DSA/compressor, MTP/DSpark), fused reconstruct prefill path, autotune rework, RAW FP8 loading, quantizer worker-thread inference_mode | 2 doc-only conflicts (README, env_vars); our ext delta re-verified on the new base: `force_num_sms<=0` poisoning fix NOT fixed upstream (outbound PR still applies), tune-cache anchor + decode-wave/m8/moe_dual/cb0 units untouched; MGEMM host API grew optional `size_n_list`/`c_ptrs` args (Python callers unaffected); validation verdict in the row below |
 
 ## Backport ledger
 
