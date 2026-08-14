@@ -1018,31 +1018,36 @@ def bench_moe(
 
 
 class DecodeWaveStep:
-    """M=1 dual-plan serving step over six active experts."""
+    """Dual-plan serving step over M*top_k active-expert instances. M=1 is
+    the original single-token decode; M<=8 is the row-guarded batch (all
+    m*k instances in one launch set, each staged from / scattered into its
+    own token row via the row maps)."""
 
-    def __init__(self, ext: Any) -> None:
+    def __init__(self, ext: Any, m: int = 1) -> None:
         self.ext = ext
-        self.num_active = TOP_K
+        self.m = m
+        self.num_active = m * TOP_K
+        na = self.num_active
         self.base = {
             "gate": PackedProjection(
-                Stream("gate", HIDDEN, INTERMEDIATE, 2, "3INST"), TOP_K
+                Stream("gate", HIDDEN, INTERMEDIATE, 2, "3INST"), na
             ),
             "up": PackedProjection(
-                Stream("up", HIDDEN, INTERMEDIATE, 2, "3INST"), TOP_K
+                Stream("up", HIDDEN, INTERMEDIATE, 2, "3INST"), na
             ),
             "down": PackedProjection(
-                Stream("down", INTERMEDIATE, HIDDEN, 1, "3INST"), TOP_K
+                Stream("down", INTERMEDIATE, HIDDEN, 1, "3INST"), na
             ),
         }
         self.delta = {
             "gate": PackedProjection(
-                Stream("gate", HIDDEN, INTERMEDIATE, 2, "MUL1"), TOP_K
+                Stream("gate", HIDDEN, INTERMEDIATE, 2, "MUL1"), na
             ),
             "up": PackedProjection(
-                Stream("up", HIDDEN, INTERMEDIATE, 2, "MUL1"), TOP_K
+                Stream("up", HIDDEN, INTERMEDIATE, 2, "MUL1"), na
             ),
             "down": PackedProjection(
-                Stream("down", INTERMEDIATE, HIDDEN, 3, "MUL1"), TOP_K
+                Stream("down", INTERMEDIATE, HIDDEN, 3, "MUL1"), na
             ),
         }
         up = (
@@ -1069,22 +1074,28 @@ class DecodeWaveStep:
 
         self.up_tables = tables(up)
         self.down_tables = tables(down)
-        self.hidden = (torch.randn(1, HIDDEN, device=DEVICE) * 0.05).half()
-        self.output = torch.zeros(1, HIDDEN, dtype=torch.float, device=DEVICE)
+        # Row-guard maps: token-major picks; up slots are [g,u,gd,ud] x na so
+        # per-slot row is pick_row tiled 4x, one scatter row per expert pick.
+        pick_row = torch.arange(m, device=DEVICE, dtype=torch.int32) \
+            .repeat_interleave(TOP_K)
+        self.up_slot_row = pick_row.repeat(4).contiguous()
+        self.dn_expert_row = pick_row.contiguous()
+        self.hidden = (torch.randn(m, HIDDEN, device=DEVICE) * 0.05).half()
+        self.output = torch.zeros(m, HIDDEN, dtype=torch.float, device=DEVICE)
         self.weights = torch.full(
-            (TOP_K,), 1.0 / TOP_K, dtype=torch.half, device=DEVICE
+            (na,), 1.0 / TOP_K, dtype=torch.half, device=DEVICE
         )
         self.a_had = torch.empty(
-            4 * TOP_K, HIDDEN, dtype=torch.half, device=DEVICE
+            4 * na, HIDDEN, dtype=torch.half, device=DEVICE
         )
         self.c_up = torch.empty(
-            4 * TOP_K, INTERMEDIATE, dtype=torch.half, device=DEVICE
+            4 * na, INTERMEDIATE, dtype=torch.half, device=DEVICE
         )
         self.d_in = torch.empty(
-            2 * TOP_K, INTERMEDIATE, dtype=torch.half, device=DEVICE
+            2 * na, INTERMEDIATE, dtype=torch.half, device=DEVICE
         )
         self.c_down = torch.empty(
-            2 * TOP_K, HIDDEN, dtype=torch.half, device=DEVICE
+            2 * na, HIDDEN, dtype=torch.half, device=DEVICE
         )
 
     def __call__(self) -> None:
@@ -1093,6 +1104,8 @@ class DecodeWaveStep:
             self.hidden,
             self.output,
             self.weights,
+            self.up_slot_row,
+            self.dn_expert_row,
             *self.up_tables,
             *self.down_tables,
             self.a_had,
@@ -1108,7 +1121,7 @@ class DecodeWaveStep:
 
     def weight_bytes(self) -> int:
         return sum(
-            projection.weight_bytes(TOP_K)
+            projection.weight_bytes(self.num_active)
             for projection in self._projections()
         )
 
@@ -1132,39 +1145,44 @@ def bench_wave(
     payload: dict[str, Any],
     args: argparse.Namespace,
 ) -> None:
-    steps = [DecodeWaveStep(ext) for _ in range(weight_set_count(args))]
-    require_disjoint_weight_sets(steps)
-    rotation = RotatingCalls(steps)
-    rotation.prime()
-    torch.cuda.synchronize()
-    us = time_cuda_us(rotation, args.warmup, args.iters)
-    step = steps[0]
-    add_record(
-        payload,
-        args.output,
-        kernel="exl3_decode_wave_dual",
-        shape={
-            "M": 1,
-            "H": HIDDEN,
-            "I": INTERMEDIATE,
-            "top_k": TOP_K,
-            "num_active": TOP_K,
-        },
-        plan="b221cb0+d223cb2",
-        codebook="3INST+MUL1",
-        variant="flat-wave-full-promotion",
-        us=us,
-        byte_count=step.weight_bytes(),
-        peak_gb_s=args.peak_gbps,
-        launch_cfg={
-            "up_subwaves": [[2, 0], [2, 2]],
-            "down_subwaves": [[1, 0], [3, 2]],
-            "side_stream": True,
-        },
-        resident_weight_bytes=step.resident_weight_bytes(),
-    )
-    del step, steps, rotation
-    torch.cuda.empty_cache()
+    # Wave decode regime is M<=8; M=1 is the regression anchor (same na==6
+    # fast path), M=4/8 the row-guarded batch. Emit one record per M.
+    wave_m = (1, 4) if args.quick else (1, 4, 8)
+    for m in wave_m:
+        steps = [DecodeWaveStep(ext, m) for _ in range(weight_set_count(args))]
+        require_disjoint_weight_sets(steps)
+        rotation = RotatingCalls(steps)
+        rotation.prime()
+        torch.cuda.synchronize()
+        us = time_cuda_us(rotation, args.warmup, args.iters)
+        step = steps[0]
+        add_record(
+            payload,
+            args.output,
+            kernel="exl3_decode_wave_dual",
+            shape={
+                "M": m,
+                "H": HIDDEN,
+                "I": INTERMEDIATE,
+                "top_k": TOP_K,
+                "num_active": step.num_active,
+            },
+            plan="b221cb0+d223cb2",
+            codebook="3INST+MUL1",
+            variant="flat-wave-full-promotion",
+            us=us,
+            byte_count=step.weight_bytes(),
+            peak_gb_s=args.peak_gbps,
+            launch_cfg={
+                "up_subwaves": [[2, 0], [2, 2]],
+                "down_subwaves": [[1, 0], [3, 2]],
+                "side_stream": True,
+                "batched": m > 1,
+            },
+            resident_weight_bytes=step.resident_weight_bytes(),
+        )
+        del step, steps, rotation
+        torch.cuda.empty_cache()
 
 
 def main() -> None:

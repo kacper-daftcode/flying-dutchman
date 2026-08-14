@@ -19,7 +19,8 @@
 __global__ __launch_bounds__(512)
 static void decode_wave_stage_in_kernel
 (
-    const half* __restrict__ x,
+    const half* __restrict__ x,             // (M, size_k)
+    const int* __restrict__ slot_row,       // (n_slots,) token row per slot
     const uintptr_t* __restrict__ suh_ptrs,
     half* __restrict__ a_had,
     const int n_slots,
@@ -35,9 +36,10 @@ static void decode_wave_stage_in_kernel
         const int slot = task / chunks;
         const int off = (task % chunks) * 128;
         const half* suh = (const half*) suh_ptrs[slot];
+        const half* xrow = x + (size_t) slot_row[slot] * size_k;
         had_hf_r_128_inner<true, false>
         (
-            x + off,
+            xrow + off,
             a_had + (size_t) slot * size_k + off,
             suh + off,
             0.088388347648f
@@ -330,7 +332,8 @@ __global__ __launch_bounds__(512)
 static void decode_wave_out_kernel
 (
     const half* __restrict__ c_down_raw,    // (2*NA, H): [db, dd]
-    float* __restrict__ output_state,       // (1, H)
+    float* __restrict__ output_state,       // (M, H)
+    const int* __restrict__ expert_row,     // (NA,) token row per expert-instance
     const uintptr_t* __restrict__ down_svh_ptrs,
     const half* __restrict__ weights,
     const int num_active,
@@ -346,11 +349,14 @@ static void decode_wave_out_kernel
         const int e = task / chunks;
         const int off = (task % chunks) * 128;
         const size_t row = (size_t) size_h;
+        // Row-guard: this instance's weighted output atomic-adds into its
+        // own token row; instances of one token accumulate that token's sum.
+        float* out_row = output_state + (size_t) expert_row[e] * size_h;
         had_hf_r_128_d_dual_inner
         (
             c_down_raw + (0 * num_active + e) * row + off,
             c_down_raw + (1 * num_active + e) * row + off,
-            output_state + off,
+            out_row + off,
             ((const half*) down_svh_ptrs[0 * num_active + e]) + off,
             ((const half*) down_svh_ptrs[1 * num_active + e]) + off,
             0.088388347648f * __half2float(weights[e])
@@ -365,6 +371,9 @@ void exl3_decode_wave_dual
     const at::Tensor& hidden_state,
     const at::Tensor& output_state,
     const at::Tensor& weights,
+
+    const at::Tensor& up_slot_row,
+    const at::Tensor& dn_expert_row,
 
     const at::Tensor& up_trellis_ptrs,
     const at::Tensor& up_suh_ptrs,
@@ -389,11 +398,18 @@ void exl3_decode_wave_dual
 
     TORCH_CHECK_DTYPE(hidden_state, kHalf);
     TORCH_CHECK_DIM(hidden_state, 2);
-    TORCH_CHECK(hidden_state.size(0) == 1, "decode wave v0 is M = 1 only");
+    const int size_m = (int) hidden_state.size(0);
+    TORCH_CHECK(size_m >= 1, "decode wave needs M >= 1");
     const int size_h = (int) hidden_state.size(1);
     TORCH_CHECK_DTYPE(output_state, kFloat);
+    TORCH_CHECK(output_state.size(0) == size_m && output_state.size(1) == size_h,
+                "output_state must be (M, H)");
     TORCH_CHECK_DTYPE(weights, kHalf);
     TORCH_CHECK(weights.size(0) >= num_active, "weights too short");
+    TORCH_CHECK_DTYPE(up_slot_row, kInt);
+    TORCH_CHECK(up_slot_row.size(0) == 4 * num_active, "up_slot_row must be (4*num_active)");
+    TORCH_CHECK_DTYPE(dn_expert_row, kInt);
+    TORCH_CHECK(dn_expert_row.size(0) == num_active, "dn_expert_row must be (num_active)");
 
     TORCH_CHECK_DTYPE(a_had, kHalf);
     TORCH_CHECK_DIM(a_had, 2);
@@ -410,6 +426,8 @@ void exl3_decode_wave_dual
     const half* x = (const half*) hidden_state.data_ptr();
     float* out = (float*) output_state.data_ptr();
     const half* w = (const half*) weights.data_ptr();
+    const int* up_row = (const int*) up_slot_row.data_ptr();
+    const int* dn_row = (const int*) dn_expert_row.data_ptr();
     const uintptr_t* up_tr = (const uintptr_t*) up_trellis_ptrs.data_ptr();
     const uintptr_t* up_suh = (const uintptr_t*) up_suh_ptrs.data_ptr();
     const uintptr_t* up_svh = (const uintptr_t*) up_svh_ptrs.data_ptr();
@@ -441,7 +459,7 @@ void exl3_decode_wave_dual
         const int tasks = 4 * na * (size_h / 128);
         const int blocks = CEIL_DIVIDE(tasks, 4);
         decode_wave_stage_in_kernel<<<blocks, 128, 0, stream>>>
-            (x, up_suh, a_had_p, 4 * na, size_h);
+            (x, up_row, up_suh, a_had_p, 4 * na, size_h);
     }
     cudaEventRecord(ev_fork, stream);
     cudaStreamWaitEvent(side.stream(), ev_fork, 0);
@@ -511,7 +529,7 @@ void exl3_decode_wave_dual
         const int blocks = CEIL_DIVIDE(tasks, 4);
         const int smem = 4 * 128 * sizeof(float);
         decode_wave_out_kernel<<<blocks, 128, smem, stream>>>
-            (c_dn_p, out, dn_svh, w, na, size_h);
+            (c_dn_p, out, dn_row, dn_svh, w, na, size_h);
     }
 
     cuda_check(cudaPeekAtLastError());

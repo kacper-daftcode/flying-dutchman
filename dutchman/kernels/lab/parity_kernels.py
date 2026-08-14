@@ -712,6 +712,10 @@ def decode_wave_tests(
     weights = torch.full(
         (num_active,), 1.0 / FUSED_TOP_K, dtype=torch.half, device=DEVICE
     )
+    # M=1 row maps: every slot / expert stages from and scatters into row 0
+    # (exact regression of the pre-batch kernel).
+    up_slot_row = torch.zeros(4 * num_active, dtype=torch.int32, device=DEVICE)
+    dn_expert_row = torch.zeros(num_active, dtype=torch.int32, device=DEVICE)
     a_had = torch.empty(4 * num_active, hidden, dtype=torch.half, device=DEVICE)
     c_up = torch.empty(
         4 * num_active, intermediate, dtype=torch.half, device=DEVICE
@@ -728,6 +732,8 @@ def decode_wave_tests(
             x,
             output,
             weights,
+            up_slot_row,
+            dn_expert_row,
             table(up_slots, 0),
             table(up_slots, 1),
             table(up_slots, 2),
@@ -785,6 +791,91 @@ def decode_wave_tests(
         rel=repeat_rel,
         limit=1e-6,
     )
+
+    # ---- row-guarded batch M<=8: same experts, DISTINCT token rows ----
+    # The m*num_active picks are expanded token-major into one launch set;
+    # each token's picks must stage from and scatter into that token's row.
+    # Distinct x rows make a row-map bug (wrong read or wrong scatter) fail.
+    def wave_reference(x_row: torch.Tensor) -> torch.Tensor:
+        acc = torch.zeros(1, hidden, dtype=torch.float, device=DEVICE)
+        for index in range(num_active):
+
+            def chain(streams, kind: str, mul1: bool, inp: torch.Tensor):
+                trellis, suh, svh = streams[kind][index]
+                out = torch.empty(1, svh.numel(), dtype=torch.half, device=DEVICE)
+                a_had_ = torch.empty_like(inp)
+                ext.exl3_gemm(inp, trellis, out, suh, a_had_, svh, -1, False,
+                              mul1, 0)
+                return out.float()
+
+            g = (chain(base_streams, "w1", False, x_row)
+                 + chain(delta_streams, "w1", True, x_row))
+            u = (chain(base_streams, "w3", False, x_row)
+                 + chain(delta_streams, "w3", True, x_row))
+            act = torch.clamp(torch.nn.functional.silu(g), max=ACT_LIMIT)
+            act = (act * torch.clamp(u, -ACT_LIMIT, ACT_LIMIT)).half()
+            d = (chain(base_streams, "w2", False, act)
+                 + chain(delta_streams, "w2", True, act))
+            acc += d / FUSED_TOP_K
+        return acc
+
+    for mb in (4, 8):
+        if a_hidden.shape[0] < mb:
+            continue
+        xb = a_hidden[:mb].contiguous()
+        na_b = mb * num_active
+        # token-major tiling: token t reuses the same FUSED_EXPERTS set
+        up_slots_b = (base_streams["w1"] * mb + base_streams["w3"] * mb
+                      + delta_streams["w1"] * mb + delta_streams["w3"] * mb)
+        down_slots_b = base_streams["w2"] * mb + delta_streams["w2"] * mb
+        weights_b = torch.full(
+            (na_b,), 1.0 / FUSED_TOP_K, dtype=torch.half, device=DEVICE
+        )
+        pick_row = torch.arange(mb, device=DEVICE, dtype=torch.int32) \
+            .repeat_interleave(num_active)
+        up_slot_row_b = pick_row.repeat(4).contiguous()
+        dn_expert_row_b = pick_row.contiguous()
+        a_had_b = torch.empty(4 * na_b, hidden, dtype=torch.half, device=DEVICE)
+        c_up_b = torch.empty(4 * na_b, intermediate, dtype=torch.half,
+                             device=DEVICE)
+        d_in_b = torch.empty(2 * na_b, intermediate, dtype=torch.half,
+                             device=DEVICE)
+        c_down_b = torch.empty(2 * na_b, hidden, dtype=torch.half, device=DEVICE)
+        output_b = torch.zeros(mb, hidden, dtype=torch.float, device=DEVICE)
+
+        def run_b() -> None:
+            output_b.zero_()
+            ext.exl3_decode_wave_dual(
+                xb, output_b, weights_b, up_slot_row_b, dn_expert_row_b,
+                table(up_slots_b, 0), table(up_slots_b, 1), table(up_slots_b, 2),
+                table(down_slots_b, 0), table(down_slots_b, 1),
+                table(down_slots_b, 2),
+                a_had_b, c_up_b, d_in_b, c_down_b, ACT_LIMIT, na_b)
+            torch.cuda.synchronize()
+
+        run_b()
+        first_b = output_b.clone()
+        reference_b = torch.cat([wave_reference(xb[t:t + 1]) for t in range(mb)])
+        rel_b = relative_rms(first_b, reference_b)
+        finite_b = bool(torch.isfinite(first_b).all())
+        gate.check(
+            f"decode-wave batched M={mb} (row-guarded): vs per-token chain",
+            "accumulation",
+            finite_b and rel_b <= args.accumulation_rel,
+            rel=rel_b,
+            limit=args.accumulation_rel,
+            finite=finite_b,
+            num_active=na_b,
+        )
+        run_b()
+        repeat_b = relative_rms(output_b, first_b)
+        gate.check(
+            f"decode-wave batched M={mb}: repeat band (atomic scatter)",
+            "repeat-band",
+            repeat_b <= 1e-6,
+            rel=repeat_b,
+            limit=1e-6,
+        )
 
 
 def run_dispatch_test(gate: Gate, path: str) -> None:
