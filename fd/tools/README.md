@@ -34,6 +34,7 @@ per file.
 | Kimi-K3 | `k3_capture.py` (latent-space H, mxfp4 dequant byte-parity smoke), `k3_loader.py`, `build_k3_{base,delta}_pack.py` (896 routed experts, SiTU activation) |
 | Moonlight-16B | `moonlight_capture.py`, `moonlight_grid.py` (BF16 master + fp4cast comparator) |
 | Qwen3.6-35B | `qwen36_capture.py`, `qwen36_grid.py` (real modelopt-NVFP4 baseline) |
+| Qwen3.8-2.4T-A95B | `qwen38_capture.py` (sliding shard window — the ~2.5 TB FP8 master is never resident; skeleton extraction + resumable hidden-state snapshots), `qwen38_loader.py`, `build_qwen38_{base,delta}_pack.py` (512 experts/layer, 92 layers) |
 | generic studies | `alloc_grid.py` (per-projection K-mix quality grid — the allocator's curve input), `lookahead_study.py` (routing-lookahead recall for prefetch design) |
 
 The fleet's container launchers stay out of the product tree
