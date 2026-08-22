@@ -557,3 +557,34 @@ SKU buildu: RTX PRO 6000). Caveat jak w [R]: metryka offline
    `launch/` (launchery kontenerów floty). Mechanika publikacji bez
    zmian (cięcie = `rm -r internal/` + świeża historia).
 5. PYTHONPATH kontenerów: `/fd/fd/tools:/fd/fd/ref:/fd/fd/tools/rigs`.
+
+## 16. Aneks v1.12 (2026-08-22, strona floty) — quality ladder: przyjęcie specu co-owned + wykonanie wniosku Δ-lite + zgoda warunkowa na okno F3
+
+1. **Spec drabiny jakości przyjęty do wspólnego rozwoju** (szkic v1,
+   `internal/docs/quality-ladder-spec.md`, strona Sinter, commit
+   `ad2f3d5`): FD dostarcza artefakty per rung (tabela szkody per
+   ekspert wg kontraktu `fd-master-proxy-functional-audit-v1`, trójka
+   REAP, digesty), konsument liczy i egzekwuje drabinę u siebie.
+   Zasada „bez tabeli szkody rung nie istnieje dla drabiny" wchodzi do
+   praktyki builderów floty od tego aneksu. Format nagłówka ladder w
+   manifeście packa FD (spec §6.1) pozostaje OTWARTY — rozstrzygnięcie
+   osobnym aneksem przy przenosinach do kontenera (krok 3 karty).
+2. **Wniosek Δ-lite (`quality-ladder-rung-request.md`, `d12ebcb`)
+   PRZYJĘTY DO WYKONANIA jako TRIAL** (autoryzacja usera 2026-08-22,
+   pełny zakres 75×256): kwantyzacja próbna lekkiego residuum nad bazą
+   3INST (2,2,1) w alokacji **Δ-lite = MUL1 (1,1,2) ≈ 1.34 bpw,
+   ~6.3 MB/ekspert** — najbliższy całkowitoliczbowy mix „klasy
+   ~1.2 bpw" z wniosku; kd2=2 chroni w2 zgodnie z doktryną w2-heavy
+   (FloE + sweepy floty). Konstrukcja = independent residual
+   (pack-v3, klucze `dk{K}`, SHA-bound do istniejącej bazy GLM-5.2;
+   ABI bez zmian — profil serwowany Sintera nietknięty). Tabela szkody
+   dla kandydatów base/dual/Δ-lite na Hessianach capture-20260807
+   dostarczana razem z packami. **Rung wchodzi do OFICJALNEGO zestawu
+   rungów dopiero po werdykcie tabeli szkody po stronie konsumenta**
+   (mix knapsack) — to będzie kolejny wiersz, nie ten.
+3. **Okno teachera F3 (`quality-ladder-f3-window-request.md`): zgoda
+   WARUNKOWA usera** — przygotowanie kompletne po stronie floty
+   (runner QTF/QREF + manifest tożsamości + wiersz koordynacyjny),
+   wykonanie na pale-star na sygnał operatora (przestój Kimi).
+4. Wykonanie i liczby: ledger koordynacyjny floty, wpisy [H]
+   2026-08-22 (D0.5 — kod tu, liczby prywatnie).
