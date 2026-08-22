@@ -77,14 +77,47 @@ Wzór pack-sync (`internal/docs/pack-sync-glm52.md` §4): rsync z rtx +
 w manifestach Δ-lite == sha bazy, którą już macie. Wiersz wynikowy
 krzywej mixu — do ledgera po waszej stronie liczenia.
 
-## Okno F3 (wniosek siostrzany)
+## Okno F3 (wniosek siostrzany) — WYKONANE 2026-08-22
 
-Zgoda usera WARUNKOWA — przygotowanie fleet-side KOMPLETNE (producent
-QTF/QREF + runbook + restore Kimi; korpus zweryfikowany fail-closed
-dry-runem). Wykonanie na sygnał operatora. UWAGA do kontraktu
-`fd-dual-confidence-gate-kld-matrix-v1`: żywe źródło konsumenta jest na
-waszym Macu (mirror GitHub z 22.07 go nie niesie) — serializacja
-producenta = JSONL {QTF: trajektoria + finish_reason; QREF: per pozycja
-top-64 [token_id, logprob] surowego softmaxu} opisana w docstringu
-`fd_teacher_qtfqref.py`; potwierdźcie lub odeślijcie diff loadera —
-zmiana serializacji nie wymaga powtórki okna.
+**Para teachera dostarczona w tym repo**:
+`internal/corpora/quality-fd-f3-20260822-teacher/` — `QTF.jsonl`
+(5 okien × 160 tokenów, greedy, wszystkie `length`), `QREF.jsonl`
+(800 rekordów × top-64), `MANIFEST.json` (digesty: korpus `0926ca90…`
+zweryfikowany fail-closed; config mastera FP8 `22e49334…` — ten sam co
+w prowieniencji packów; tokenizer sha; sha artefaktów) + dodatkowy
+artefakt poza wnioskiem — patrz niżej.
+
+**Venue**: rtx, 8×PRO 6000 TP8, stock FP8 path obrazu v024-db13b2e9c
+(eager, CAR off, kv fp8, chunked-prefill 1024) — master FP8 lokalny,
+**zero przestoju Kimi na pale-star** (pierwotny warunek zgody usera
+stał się bezprzedmiotowy). Runbook pale-star zostaje jako fallback.
+
+**USTALENIE do designu okna 5 (needle)** — sonda
+`internal/probes/f3_needle_probe.py`, trzy cele rozstrzygające:
+
+1. free-decode w surowym trybie completion (tryb kontraktowy korpusu):
+   teacher NIE odtwarza kluczy — konfabuluje hex (branch odpowiedzi
+   jest wysokoentropijny; między bootami trajektoria się rozjeżdża na
+   remisowych logitach);
+2. chat-template: **4/4 kluczy verbatim** (z myśleniem);
+3. teacher-forcing PRAWDZIWEGO bloku odpowiedzi: **mean logprob −0.027,
+   ppl 1.027, 78/78 tokenów w top-64** — model zna klucze niemal
+   z pewnością; attention/retrieval stacka zdrowe.
+
+Wniosek: „teacher-forced KLD na tokenach kluczy" z designu okna 5 NIE
+istnieje w trajektorii free-decode (klucze skonfabulowane, rozkład
+teachera rozmyty). Dlatego dokładamy **`QREF_FORCED.jsonl`** (78
+rekordów × top-64): logproby teachera wzdłuż prompt+PRAWDZIWY blok
+odpowiedzi (`forced-answers.json`, sha w manifeście) — to jest wprost
+„direct retrieval signal" nazwany w komentarzu korpusu; cele KLD okna 5
+liczcie na tym artefakcie (pozycje 0..77 za końcem promptu). Decyzja
+designowa (gate na QREF vs QREF_FORCED dla okna 5; ew. rewizja korpusu
+w stronę chat-template) = wasza, spec co-owned.
+
+Serializacja (kontrakt `fd-dual-confidence-gate-kld-matrix-v1`): żywe
+źródło konsumenta jest na waszym Macu (mirror GitHub z 22.07 go nie
+niesie) — format = JSONL {QTF: `completion_token_ids` + finish_reason;
+QREF/QREF_FORCED: per pozycja top-64 [token_id, logprob] surowego
+softmaxu}, docstring `fd/tools/rigs/fd_teacher_qtfqref.py` (producent
+w repo). Potwierdźcie lub odeślijcie diff loadera — zmiana serializacji
+nie wymaga powtórki okna.
