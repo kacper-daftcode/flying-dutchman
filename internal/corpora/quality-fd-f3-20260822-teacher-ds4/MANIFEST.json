@@ -1,0 +1,39 @@
+{
+ "contract": "fd-dual-confidence-gate-kld-matrix-v1",
+ "producer": "fd_teacher_qtfqref.py (fleet, F3 window request 2026-08-22)",
+ "teacher": "master FP8 (the only legal quality reference \u2014 ladder spec \u00a75.2)",
+ "corpus": {
+  "file": "quality-fd-f3-20260822-v1.tsv",
+  "sha256": "0926ca909b22cfa933ef2ba1bfeba8245cd1f7b078005c15df2c3ee4e2c3e94e"
+ },
+ "checkpoint": {
+  "path": "/model",
+  "config_sha256": "6c8f3d2d3b48707541b88f32f22ef3f0f8a6b57d8523281e2b8d3cdb0ae9a023",
+  "index_sha256": "98efab455cf08dfbbbaaba6f570e1bf10bf927d2b4c3c453a59c2f6f0e3be92b",
+  "tokenizer_sha256": "8f9f37ca37fdc4f5fd36d5cf4d3b0e8392edb4e894fd10cc0d70b4957c8633cf"
+ },
+ "stack": {
+  "vllm": "0.24.0",
+  "image": "vllm-moet-sm120:v024-db13b2e9c",
+  "tp": 4,
+  "greedy": true,
+  "temperature": 0.0,
+  "topk": 64
+ },
+ "artifacts": {
+  "qtf": {
+   "file": "QTF.jsonl",
+   "sha256": "e981465e4c00dcb3cc39849781074015b05c1210fb2f9904877dc327a9854cf6"
+  },
+  "qref": {
+   "file": "QREF.jsonl",
+   "sha256": "07b2e4f4f2f08d337f032cafa81b1416d38c2ac79bcafd6411d74d038e1b943e"
+  },
+  "qref_forced": {
+   "file": "QREF_FORCED.jsonl",
+   "sha256": "4fe599e4f1e143114c8da58713ba4581414e751807da200a852c311c37249eba",
+   "answers_sha256": "52e0364e947cb2b68dd9026ab0c44f37e9325359ad20ea431256f5a913c133cb"
+  }
+ },
+ "produced_utc": "2026-08-22T17:25:31Z"
+}
