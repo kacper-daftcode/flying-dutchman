@@ -5,6 +5,7 @@ from .cohere import CohereModel
 from .cohere2 import Cohere2Model
 from .decilm import DeciLMModel
 from .deepseek_v3 import DeepseekV3Model
+from .deepseek_v4 import DeepseekV4Model
 from .dflash import DFlashModel
 from .dflash_laguna import DFlashLagunaModel
 from .dots1 import Dots1Model
@@ -32,6 +33,8 @@ from .ministral3 import Ministral3Model
 from .mistral import MistralModel
 from .mistral3 import Mistral3Model
 from .mixtral import MixtralModel
+from .muse_glimmer import MuseGlimmerTextModel
+from .muse_glimmer_assistant import MuseGlimmerAssistantModel
 from .nanochat import NanoChatModel
 from .nemotronh import NemotronHModel
 from .olmo3 import Olmo3Model
@@ -64,6 +67,7 @@ ARCHITECTURES = {
         Cohere2Model,
         DeciLMModel,
         DeepseekV3Model,
+        DeepseekV4Model,
         DFlashModel,
         DFlashLagunaModel,
         Dots1Model,
@@ -93,6 +97,8 @@ ARCHITECTURES = {
         MistralModel,
         Mistral3Model,
         MixtralModel,
+        MuseGlimmerTextModel,
+        MuseGlimmerAssistantModel,
         NanoChatModel,
         NemotronHModel,
         Olmo3Model,

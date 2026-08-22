@@ -32,6 +32,7 @@
 #include "quant/exl3_moe.cuh"
 #include "quant/exl3_moe_dual.cuh"
 #include "quant/exl3_decode_wave.cuh"
+#include "quant/exl3_decode_wave_m8.cuh"
 
 #include "generator/strings.h"
 #include "generator/sampling_basic.cuh"
@@ -58,6 +59,11 @@
 #include "libtorch/gated_rmsnorm.h"
 #include "libtorch/mlp.h"
 #include "libtorch/blocksparse_mlp.h"
+#include "libtorch/dsv4_compressor.h"
+#include "libtorch/dsv4_attn.h"
+#include "dsv4_compress.cuh"
+#include "dsa_topk.cuh"
+#include "hc_mix.cuh"
 
 #include "attention.cuh"
 
@@ -85,6 +91,14 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
 
     m.def("routing_ds3_nogroup", &routing_ds3_nogroup, "routing_ds3_nogroup");
     m.def("routing_ds3_nogroup_logits", &routing_ds3_nogroup_logits, "routing_ds3_nogroup_logits");
+    m.def("routing_sel_norm", &routing_sel_norm, "routing_sel_norm");
+    m.def("dsv4_compress", &dsv4_compress, "dsv4_compress");
+    m.def("dsv4_ring_append", &dsv4_ring_append, "dsv4_ring_append");
+    m.def("dsa_topk", &dsa_topk, "dsa_topk");
+    m.def("hc_mix", &hc_mix, "hc_mix");
+    m.def("hc_head", &hc_head, "hc_head");
+    m.def("hc_mix_num_chunks", &hc_mix_num_chunks, "hc_mix_num_chunks");
+    m.def("hc_apply", &hc_apply, "hc_apply");
     m.def("routing_std", &routing_std, "routing_std");
     m.def("routing_std_logits", &routing_std_logits, "routing_std_logits");
 
@@ -109,6 +123,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("unpack_trellis", &unpack_trellis, "unpack_trellis");
     m.def("pack_signs", &pack_signs, "pack_signs");
     m.def("reconstruct", &reconstruct, "reconstruct");
+    m.def("reconstruct_had_slice", &reconstruct_had_slice, "reconstruct_had_slice");
     m.def("reconstruct_slice", &reconstruct_slice, "reconstruct_slice");
     m.def("had_r_128", &had_r_128, "had_r_128");
     m.def("exl3_gemm", &exl3_gemm, "exl3_gemm");
@@ -130,7 +145,27 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("exl3_moe_cpu_worker_run", &exl3_moe_cpu_worker_run, "exl3_moe_cpu_worker_run",
           py::call_guard<py::gil_scoped_release>());
     m.def("exl3_moe_cpu_has_avx512_vnni", &exl3_moe_cpu_has_avx512_vnni, "exl3_moe_cpu_has_avx512_vnni");
+    m.def("exl3_moe_cpu_has_avx512_vbmi", &exl3_moe_cpu_has_avx512_vbmi, "exl3_moe_cpu_has_avx512_vbmi");
     m.def("exl3_mgemm", &exl3_mgemm, "exl3_mgemm");
+    // Fork compatibility overload: v1.4.2 grew two trailing per-matrix-N
+    // args (size_n_list, c_ptrs) with C++ defaults that plain m.def does
+    // not expose to Python — every fleet caller (lab, srpoc bench, Black
+    // Pearl glue) passes the historical 16 positional args. Registered
+    // AFTER the full def so pybind tries the 18-arg form first; keeping
+    // upstream's line untouched keeps future base jumps conflict-free.
+    m.def("exl3_mgemm",
+        [] (const at::Tensor& A, const at::Tensor& B, at::Tensor& C,
+            const at::Tensor& suh, const at::Tensor& A_had, const at::Tensor& svh,
+            const c10::optional<at::Tensor>& indices,
+            const c10::optional<at::Tensor>& weights,
+            int K, int force_shape_idx, uint32_t mcg_mult, uint32_t mul1_mult,
+            int min_index, int max_index, int force_num_sms, int num_tokens)
+        {
+            return exl3_mgemm(A, B, C, suh, A_had, svh, indices, weights,
+                              K, force_shape_idx, mcg_mult, mul1_mult,
+                              min_index, max_index, force_num_sms, num_tokens);
+        },
+        "exl3_mgemm (16-arg fleet ABI overload)");
     m.def("hgemm", &hgemm, "hgemm");
     m.def("rope", &rope, "rope");
     m.def("gen_mrope_pos_ids", &gen_mrope_pos_ids, "gen_mrope_pos_ids");
@@ -169,6 +204,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("gumbel_noise_f32", &gumbel_noise_f32, "gumbel_noise_f32");
     m.def("gumbel_noise_log", &gumbel_noise_log, "gumbel_noise_log");
     m.def("fused_sampler", &fused_sampler, "fused_sampler");
+    m.def("apply_logit_bitmask", &apply_logit_bitmask, "apply_logit_bitmask");
     m.attr("FUSED_SAMPLER_MAX_BLOCKS") = FUSED_SAMPLER_MAX_BLOCKS;
     m.attr("FUSED_SAMPLER_HIST_STRIDE") = FUSED_SAMPLER_HIST_STRIDE;
     m.def("apply_rep_pens", &apply_rep_pens, "apply_rep_pens");
@@ -176,6 +212,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("adaptivep_gumbel_noise_f32", &adaptivep_gumbel_noise_f32, "adaptivep_gumbel_noise_f32");
 
     m.def("cache_rotate", &cache_rotate, "cache_rotate");
+    m.def("dspark_write_rows", &dspark_write_rows, "dspark_write_rows");
     m.def("paged_kv_cache_update", &paged_kv_cache_update, "paged_kv_cache_update");
 
     m.def("partial_strings_match", &partial_strings_match, "partial_strings_match");
@@ -195,6 +232,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("exl3_moe", &exl3_moe, "exl3_moe");
     m.def("exl3_moe_dual", &exl3_moe_dual, "exl3_moe_dual");
     m.def("exl3_decode_wave_dual", &exl3_decode_wave_dual, "exl3_decode_wave_dual");
+    m.def("exl3_decode_wave_dual_m8", &exl3_decode_wave_dual_m8, "exl3_decode_wave_dual_m8");
+    m.def("exl3_wave_m8_available", &exl3_wave_m8_available, "exl3_wave_m8_available");
+    m.def("exl3_wave_m8_guarded", &exl3_wave_m8_guarded, "exl3_wave_m8_guarded");
 
     m.def("bighead_attn", &bighead_attn, "bighead_attn");
     m.def("bighead_attn_paged", &bighead_attn_paged, "bighead_attn_paged");
@@ -207,5 +247,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     #include "libtorch/gated_rmsnorm_bc.h"
     #include "libtorch/mlp_bc.h"
     #include "libtorch/blocksparse_mlp_bc.h"
+    #include "libtorch/dsv4_compressor_bc.h"
+    #include "libtorch/dsv4_attn_bc.h"
     #include "sam_bc.h"
 }

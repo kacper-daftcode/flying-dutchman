@@ -219,7 +219,7 @@ void exl3_moe
         num_groups = MIN(num_groups, num_active);
         group_size = MIN(num_sms / num_groups, MOE_MAX_SMS_PER_EXPERT);
     }
-    // Lab knob: group-width geometry override for tuning (dutchman/kernels/lab)
+    // Lab knob: group-width geometry override for tuning (fd/kernels/lab)
     const char* gs_env = std::getenv("EXL3_MOE_GROUP_SIZE");
     if (gs_env && gs_env[0])
         group_size = MAX(MIN(MIN(atoi(gs_env), num_sms / num_groups), MOE_MAX_SMS_PER_EXPERT), 1);
