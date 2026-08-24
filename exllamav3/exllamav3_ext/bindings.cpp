@@ -33,6 +33,7 @@
 #include "quant/exl3_moe_dual.cuh"
 #include "quant/exl3_decode_wave.cuh"
 #include "quant/exl3_decode_wave_m8.cuh"
+#include "quant/exl3_decode_wave_m16.cuh"
 
 #include "generator/strings.h"
 #include "generator/sampling_basic.cuh"
@@ -201,6 +202,11 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
           "exl3_wave_m8_available", py::arg("size_h") = 4096);
     m.def("exl3_wave_m8_guarded", &exl3_wave_m8_guarded,
           "exl3_wave_m8_guarded", py::arg("size_h") = 4096);
+    m.def("exl3_decode_wave_dual_m16", &exl3_decode_wave_dual_m16, "exl3_decode_wave_dual_m16");
+    m.def("exl3_wave_m16_available", &exl3_wave_m16_available,
+          "exl3_wave_m16_available", py::arg("size_h") = 6144);
+    m.def("exl3_wave_m16_guarded", &exl3_wave_m16_guarded,
+          "exl3_wave_m16_guarded", py::arg("size_h") = 6144);
 
     m.def("bighead_attn", &bighead_attn, "bighead_attn");
     m.def("bighead_attn_paged", &bighead_attn_paged, "bighead_attn_paged");
