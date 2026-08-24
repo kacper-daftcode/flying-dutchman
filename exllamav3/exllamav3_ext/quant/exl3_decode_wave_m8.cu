@@ -43,11 +43,19 @@ static bool m8_drv_open()
 // M8 cubin loader (lazy, cached verdict; AFRAG-style degradation contract:
 // any failure => unavailable, caller falls back to the existing routes).
 
-static CUfunction m8_fn_uni = nullptr, m8_fn_ucb2 = nullptr,
-                  m8_fn_k1 = nullptr, m8_fn_dn3 = nullptr;
-static int m8_state = -1;   // -1 unknown, 0 unavailable, 1 loaded
-static bool m8_guarded = false;  // true: kanony *_m8g (guard pustej grupy,
-                                 // ABI 4-ptr) — wymóg trasy capture-safe
+// [N] F-B2 (tor B K=6144): loader per-geometria. geom 0 = H4096 (DS4,
+// pelny zestaw dualny 4 kanonow), geom 1 = H6144 (GLM base-only: tylko
+// uni_k6144 + k1_n6144; ucb2/dn3 = nullptr => strumien delta wylaczony,
+// kwadranty delta buforow utrzymuje ZEROWE glue przy alokacji).
+static CUfunction m8_fns[2][4] = {};   // [geom][uni, ucb2, k1, dn3]
+static int m8_states[2] = { -1, -1 };  // -1 unknown, 0 unavailable, 1 loaded
+static bool m8_guardeds[2] = { false, false };
+static bool m8_drv_ready = false;
+// aliasy zgodnosci (DS4 = geom 0) dla sciezek ponizej
+#define m8_fn_uni  (m8_fns[0][0])
+#define m8_fn_ucb2 (m8_fns[0][1])
+#define m8_fn_k1   (m8_fns[0][2])
+#define m8_fn_dn3  (m8_fns[0][3])
 
 static void drv_check(CUresult r, const char* what)
 {
@@ -60,50 +68,74 @@ static void drv_check(CUresult r, const char* what)
     }
 }
 
-static bool m8_try_load_set(const char* dir, const char* const files[4])
+static bool m8_try_load_set(int geom, const char* dir,
+                            const char* const files[4])
 {
     static const char* const entries[4] = {
         "exl3_wave_uni_k2cb0", "exl3_wave_ucb2",
         "exl3_wave_k1cb0", "exl3_wave_dn3" };
-    CUfunction* fns[4] = { &m8_fn_uni, &m8_fn_ucb2, &m8_fn_k1, &m8_fn_dn3 };
     for (int i = 0; i < 4; ++i)
     {
+        if (!files[i]) { m8_fns[geom][i] = nullptr; continue; }
         const std::string path = std::string(dir) + "/" + files[i];
         CUmodule mod = nullptr;
         if (p_cuModuleLoad(&mod, path.c_str()) != CUDA_SUCCESS) return false;
-        if (p_cuModuleGetFunction(fns[i], mod, entries[i]) != CUDA_SUCCESS)
+        if (p_cuModuleGetFunction(&m8_fns[geom][i], mod, entries[i])
+            != CUDA_SUCCESS)
             return false;
     }
     return true;
 }
 
-static bool m8_try_load()
+static bool m8_try_load(int geom)
 {
     const char* dir = std::getenv("VLLM_MOE_W2_EXL3_WAVE_M8_CUBIN_DIR");
     if (!dir || !dir[0]) return false;
-    if (!m8_drv_open()) return false;
+    if (!m8_drv_ready) m8_drv_ready = m8_drv_open();
+    if (!m8_drv_ready) return false;
     cudaFree(nullptr);   // bind the primary context on this thread
     // capture-safe F2 [E]: preferuj kanony z guardem pustej grupy (m8g,
     // ABI 4-ptr; wymagane przez trasę w grafach — stała liczba grup G=T,
     // puste grupy wychodzą w prologu za ~4.5 us zamiast ~100).
-    static const char* const guarded[4] = {
-        "uni_m8g.cubin", "ucb2_m8g.cubin", "k1_m8g.cubin", "dn3_m8g.cubin" };
-    static const char* const plain[4] = {
-        "uni_m8.cubin", "ucb2_m8.cubin", "k1_m8.cubin", "dn3_m8.cubin" };
-    if (m8_try_load_set(dir, guarded)) { m8_guarded = true; return true; }
-    m8_guarded = false;
-    return m8_try_load_set(dir, plain);
+    if (geom == 0)
+    {
+        static const char* const guarded[4] = {
+            "uni_m8g.cubin", "ucb2_m8g.cubin", "k1_m8g.cubin",
+            "dn3_m8g.cubin" };
+        static const char* const plain[4] = {
+            "uni_m8.cubin", "ucb2_m8.cubin", "k1_m8.cubin", "dn3_m8.cubin" };
+        if (m8_try_load_set(0, dir, guarded))
+        { m8_guardeds[0] = true; return true; }
+        m8_guardeds[0] = false;
+        return m8_try_load_set(0, dir, plain);
+    }
+    // geom 1: GLM base-only (K=6144) — [N] F-B0/F-B2; brak kanonow delta
+    // przy tej geometrii jest KONTRAKTEM (ucb2/dn3 nullptr).
+    static const char* const guarded6[4] = {
+        "uni_m8g_k6144.cubin", nullptr, "k1_m8g_n6144.cubin", nullptr };
+    static const char* const plain6[4] = {
+        "uni_m8_k6144.cubin", nullptr, "k1_m8_n6144.cubin", nullptr };
+    if (m8_try_load_set(1, dir, guarded6))
+    { m8_guardeds[1] = true; return true; }
+    m8_guardeds[1] = false;
+    return m8_try_load_set(1, dir, plain6);
 }
 
-bool exl3_wave_m8_available()
+static inline int m8_geom_of(int64_t size_h)
 {
-    if (m8_state < 0) m8_state = m8_try_load() ? 1 : 0;
-    return m8_state == 1;
+    return size_h == 6144 ? 1 : 0;
 }
 
-bool exl3_wave_m8_guarded()
+bool exl3_wave_m8_available(int64_t size_h)
 {
-    return exl3_wave_m8_available() && m8_guarded;
+    const int g = m8_geom_of(size_h);
+    if (m8_states[g] < 0) m8_states[g] = m8_try_load(g) ? 1 : 0;
+    return m8_states[g] == 1;
+}
+
+bool exl3_wave_m8_guarded(int64_t size_h)
+{
+    return exl3_wave_m8_available(size_h) && m8_guardeds[m8_geom_of(size_h)];
 }
 
 // ---------------------------------------------------------------------------
@@ -284,17 +316,23 @@ void exl3_decode_wave_dual_m8
     const at::cuda::OptionalCUDAGuard device_guard(hidden_state.device());
     cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
 
-    TORCH_CHECK(exl3_wave_m8_available(),
-                "decode wave m8: cubin set unavailable "
-                "(VLLM_MOE_W2_EXL3_WAVE_M8_CUBIN_DIR)");
-
     const int na = num_active;
     TORCH_CHECK_DTYPE(hidden_state, kHalf);
     TORCH_CHECK_DIM(hidden_state, 2);
     const int size_h = (int) hidden_state.size(1);
     const int size_i = (int) c_up_raw.size(2);
-    TORCH_CHECK(na == 6 && size_h == 4096 && size_i == 2048,
-                "decode wave m8 is the fixed DS4 shape (na=6, H=4096, I=2048)");
+    // [N] F-B2: tabela geometrii — H4096 = DS4 (zestaw dualny),
+    // H6144 = GLM base-only (uni+k1; strumien delta wylaczony).
+    TORCH_CHECK(na == 6 && (size_h == 4096 || size_h == 6144)
+                && size_i == 2048,
+                "decode wave m8: na=6, H=4096|6144, I=2048");
+    TORCH_CHECK(exl3_wave_m8_available(size_h),
+                "decode wave m8: cubin set unavailable for H=", size_h,
+                " (VLLM_MOE_W2_EXL3_WAVE_M8_CUBIN_DIR)");
+    const int geom = m8_geom_of(size_h);
+    CUfunction* F = m8_fns[geom];
+    const bool base_only = (F[1] == nullptr);
+    const int dn_grid = 6 * (size_h / 32);   // 768 @4096 | 1152 @6144
     TORCH_CHECK_DTYPE(output_state, kFloat);
     TORCH_CHECK(output_state.size(1) == size_h, "output width");
     TORCH_CHECK(row_map.dtype() == at::kInt &&
@@ -339,14 +377,16 @@ void exl3_decode_wave_dual_m8
         cudaEventCreateWithFlags(&ev_act, cudaEventDisableTiming);
     }
 
-    // 1: input staging, all 8 rows of 4*na slots (-1 rows zeroed;
-    //    with the guarded canon set, fully-empty experts are skipped)
-    const int guarded = m8_guarded ? 1 : 0;
+    // 1: input staging (-1 rows zeroed; with the guarded canon set,
+    //    fully-empty experts are skipped). base-only: tylko 2*na slotow
+    //    bazowych — kwadranty delta nieczytane (ucb2 wylaczony).
+    const int guarded = m8_guardeds[geom] ? 1 : 0;
+    const int in_slots = base_only ? 2 * na : 4 * na;
     {
-        const int tasks = 4 * na * 8 * (size_h / 128);
+        const int tasks = in_slots * 8 * (size_h / 128);
         const int blocks = CEIL_DIVIDE(tasks, 4);
         decode_wave_m8_stage_in_kernel<<<blocks, 128, 0, stream>>>
-            (x, rmap, up_suh, a_had_p, 4 * na, na, size_h, guarded);
+            (x, rmap, up_suh, a_had_p, in_slots, na, size_h, guarded);
     }
     cudaEventRecord(ev_fork, stream);
     cudaStreamWaitEvent(side.stream(), ev_fork, 0);
@@ -356,16 +396,17 @@ void exl3_decode_wave_dual_m8
     {
         void* args[] = { (void*) &up_tr, (void*) &a_had_p, (void*) &c_up_p,
                          (void*) &rmap };
-        drv_check(p_cuLaunchKernel(m8_fn_uni, 768, 1, 1, 512, 1, 1, 0,
+        drv_check(p_cuLaunchKernel(F[0], 768, 1, 1, 512, 1, 1, 0,
                                    (CUstream) stream, args, nullptr), "uni_m8");
     }
+    if (!base_only)
     {
         const uintptr_t* tr2 = up_tr + 2 * na;
         const half* a2 = a_had_p + (size_t) 2 * na * 8 * size_h;
         half* c2 = c_up_p + (size_t) 2 * na * 8 * size_i;
         void* args[] = { (void*) &tr2, (void*) &a2, (void*) &c2,
                          (void*) &rmap };
-        drv_check(p_cuLaunchKernel(m8_fn_ucb2, 768, 1, 1, 512, 1, 1, 0,
+        drv_check(p_cuLaunchKernel(F[1], 768, 1, 1, 512, 1, 1, 0,
                                  (CUstream) side.stream(), args, nullptr),
                   "launch ucb2_m8");
     }
@@ -384,21 +425,22 @@ void exl3_decode_wave_dual_m8
     cudaEventRecord(ev_act, stream);
     cudaStreamWaitEvent(side.stream(), ev_act, 0);
 
-    // 4: down wave — k1_m8 (main) || dn3_m8 (side)
+    // 4: down wave — k1_m8 (main) || dn3_m8 (side); grid = 6*(H/32)
     {
         void* args[] = { (void*) &dn_tr, (void*) &d_in_p, (void*) &c_dn_p,
                          (void*) &rmap };
-        drv_check(p_cuLaunchKernel(m8_fn_k1, 768, 1, 1, 512, 1, 1, 0,
+        drv_check(p_cuLaunchKernel(F[2], dn_grid, 1, 1, 512, 1, 1, 0,
                                  (CUstream) stream, args, nullptr),
                   "launch k1_m8");
     }
+    if (!base_only)
     {
         const uintptr_t* tr3 = dn_tr + na;
         const half* a3 = d_in_p + (size_t) na * 8 * size_i;
         half* c3 = c_dn_p + (size_t) na * 8 * size_h;
         void* args[] = { (void*) &tr3, (void*) &a3, (void*) &c3,
                          (void*) &rmap };
-        drv_check(p_cuLaunchKernel(m8_fn_dn3, 768, 1, 1, 512, 1, 1, 0,
+        drv_check(p_cuLaunchKernel(F[3], dn_grid, 1, 1, 512, 1, 1, 0,
                                  (CUstream) side.stream(), args, nullptr),
                   "launch dn3_m8");
     }

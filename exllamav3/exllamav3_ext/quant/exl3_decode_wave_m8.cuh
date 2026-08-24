@@ -42,11 +42,14 @@ void exl3_decode_wave_dual_m8
     const int num_active
 );
 
-// Lazy loader probe for the m8 cubin set. Reads
-// VLLM_MOE_W2_EXL3_WAVE_M8_CUBIN_DIR and attempts to load
-// {uni_m8,ucb2_m8,k1_m8,dn3_m8}.cubin on first call; caches the
-// verdict. False (never throws) when the env is unset, a file is
-// missing or a module/entry fails to load -- the caller degrades to
-// the existing routes (AFRAG loader pattern).
-bool exl3_wave_m8_available();
-bool exl3_wave_m8_guarded();
+// Lazy loader probe for the m8 cubin set, per geometry ([N] F-B2):
+// size_h 4096 -> DS4 dual set {uni_m8,ucb2_m8,k1_m8,dn3_m8}.cubin;
+// size_h 6144 -> GLM BASE-ONLY set {uni_m8_k6144,k1_m8_n6144}.cubin
+// (ucb2/dn3 absent by contract; the launcher skips the delta side
+// stream and the glue keeps the delta buffer quadrants zeroed).
+// Reads VLLM_MOE_W2_EXL3_WAVE_M8_CUBIN_DIR on first call per geometry;
+// caches the verdict. False (never throws) when the env is unset, a
+// file is missing or a module/entry fails to load -- the caller
+// degrades to the existing routes (AFRAG loader pattern).
+bool exl3_wave_m8_available(int64_t size_h = 4096);
+bool exl3_wave_m8_guarded(int64_t size_h = 4096);
