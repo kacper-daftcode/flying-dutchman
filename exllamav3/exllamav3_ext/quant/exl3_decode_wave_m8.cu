@@ -388,8 +388,15 @@ void exl3_decode_wave_dual_m8
         decode_wave_m8_stage_in_kernel<<<blocks, 128, 0, stream>>>
             (x, rmap, up_suh, a_had_p, in_slots, na, size_h, guarded);
     }
-    cudaEventRecord(ev_fork, stream);
-    cudaStreamWaitEvent(side.stream(), ev_fork, 0);
+    // base_only ([P]): zadnego forka side-streamu — GLM nie ma strumienia
+    // delty, a para record+wait na grupe kosztuje w grafie i w eager
+    // (x4 na call; przy G=ceil(kT/6) grupy bywaja puste — czysty podatek).
+    // Sciezka z delta (DS4) bez zmian.
+    if (!base_only)
+    {
+        cudaEventRecord(ev_fork, stream);
+        cudaStreamWaitEvent(side.stream(), ev_fork, 0);
+    }
 
     // 2: up wave — uni_m8 (main) || ucb2_m8 (side), grid 768x512
     // (m8g: 4. arg = row_map — guard pustej grupy w prologu kanonu)
@@ -410,8 +417,11 @@ void exl3_decode_wave_dual_m8
                                  (CUstream) side.stream(), args, nullptr),
                   "launch ucb2_m8");
     }
-    cudaEventRecord(ev_join_up, side.stream());
-    cudaStreamWaitEvent(stream, ev_join_up, 0);
+    if (!base_only)
+    {
+        cudaEventRecord(ev_join_up, side.stream());
+        cudaStreamWaitEvent(stream, ev_join_up, 0);
+    }
 
     // 3: activation + down staging (all 8 rows; zero rows stay zero;
     //    with the guarded canon set, fully-empty experts are skipped)
@@ -422,8 +432,11 @@ void exl3_decode_wave_dual_m8
             (c_up_p, d_in_p, up_svh, dn_suh, na, size_i, act_limit,
              rmap, guarded);
     }
-    cudaEventRecord(ev_act, stream);
-    cudaStreamWaitEvent(side.stream(), ev_act, 0);
+    if (!base_only)
+    {
+        cudaEventRecord(ev_act, stream);
+        cudaStreamWaitEvent(side.stream(), ev_act, 0);
+    }
 
     // 4: down wave — k1_m8 (main) || dn3_m8 (side); grid = 6*(H/32)
     {
@@ -444,8 +457,11 @@ void exl3_decode_wave_dual_m8
                                  (CUstream) side.stream(), args, nullptr),
                   "launch dn3_m8");
     }
-    cudaEventRecord(ev_join_dn, side.stream());
-    cudaStreamWaitEvent(stream, ev_join_dn, 0);
+    if (!base_only)
+    {
+        cudaEventRecord(ev_join_dn, side.stream());
+        cudaStreamWaitEvent(stream, ev_join_dn, 0);
+    }
 
     // 5: output hadamard + weighted atomic scatter per (token, expert)
     {
