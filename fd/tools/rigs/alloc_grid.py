@@ -17,8 +17,9 @@ Decides at once (PLAN_GATE_DELTA_2026-07-31.md item 8):
 Anchors for continuity: direct-k2/k4 per tensor and the b222_d222
 reference, which must reproduce the M-doc / [Q] block geomean ~0.0602.
 
-Run (inside the probe container, PYTHONPATH=/fd/dutchman/tools/srpoc):
-    python3 /fd/dutchman/tools/srpoc/alloc_grid.py --experts 0,37,128
+Run (inside the probe container,
+PYTHONPATH=/fd/fd/tools:/fd/fd/ref:/fd/fd/tools/rigs):
+    python3 /fd/fd/tools/rigs/alloc_grid.py --experts 0,37,128
 Results -> /poc/results/alloc_grid_L{layer}.json (internal/, per the
 fleet contract: code in the fork, results in Moet internal/).
 """

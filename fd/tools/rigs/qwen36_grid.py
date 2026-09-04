@@ -24,7 +24,7 @@ experts. Results -> /poc/results/qwen36_grid_L{N}.json.
 
 Run (container, see run_qwen36_container.sh; /model = master,
 /nvfp4 = NVFP4 checkpoint, /capture = qwen36 capture,
-PYTHONPATH=/fd/dutchman/tools/srpoc, EXL3_REPO=/fd):
+PYTHONPATH=/fd/fd/tools:/fd/fd/ref:/fd/fd/tools/rigs, EXL3_REPO=/fd):
     python3 qwen36_grid.py --layer 20 --experts 0,100,200
 """
 from __future__ import annotations

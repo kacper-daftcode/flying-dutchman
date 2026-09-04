@@ -1,6 +1,6 @@
 """[R] 2026-08-03: sustained H2D bandwidth microbench — the missing
 number for the mode-5 (expert streaming, VRAM < base) envelope in
-dutchman/docs/d3-allocator-spec.md v1.2. Catalog PCIe numbers lie
+the D3 allocator spec v1.2. Catalog PCIe numbers lie
 twice: pageable copies go through a bounce buffer, and a busy GPU
 steals copy-engine/SM bandwidth. Measured here:
 

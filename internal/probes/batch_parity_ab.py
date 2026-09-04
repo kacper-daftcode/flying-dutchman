@@ -22,7 +22,7 @@ grouping: one shared-H call for all w1/w3 (list order e0.w1, e0.w3, e1.w1,
 then one stacked call per K for w2 (each per-expert Hessian finalizes in
 the K1 call under that tensor's seed, as in the scalar loop).
 
-Run (srpoc container, PYTHONPATH=/fd/dutchman/tools/srpoc):
+Run (container, PYTHONPATH=/fd/fd/tools:/fd/fd/ref:/fd/fd/tools/rigs):
   python3 batch_parity_ab.py --layer 0 --experts 16 [--out /poc/results/batch_ab]
 """
 from __future__ import annotations

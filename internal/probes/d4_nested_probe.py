@@ -1,6 +1,6 @@
 """D4 R-D probe: embedded (nested) trellis code vs independent two-stage EXL3.
 
-Implements Design B from dutchman/docs/d4-nested-code-probe-spec.md at the
+Implements Design B from internal/docs/d4-nested-code-probe-spec.md at the
 tile level, in torch (conversion side only — no ext changes):
 
   window   16-bit bitshift window, K=4 bits/step, per-step nibble

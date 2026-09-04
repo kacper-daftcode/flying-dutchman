@@ -15,7 +15,7 @@ over experts. Thesis (QTIP-class): trellis base+Δ at ~4.0 bpw <=
 fp4cast error at fewer effective bytes.
 
 Run (container: /model = Moonlight, /capture = moonlight capture,
-/poc = internal exl3-sr-poc, PYTHONPATH=/fd/dutchman/tools/srpoc,
+/poc = results store, PYTHONPATH=/fd/fd/tools:/fd/fd/ref:/fd/fd/tools/rigs,
 EXL3_REPO=/fd):
     python3 moonlight_grid.py --layer 13 --experts 0,21,42
 """

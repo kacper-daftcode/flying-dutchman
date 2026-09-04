@@ -19,8 +19,8 @@ Arms (ground truth = FP8-master dequant):
 
 Run (container, run_container.sh pattern; /model = GLM-5.2-FP8 master,
 /nvfp4 = GLM-5.2-NVFP4, /capture = glm52-capture, /basepack = packs,
-/delta = packs delta/, /poc RW, PYTHONPATH=/fd/dutchman/tools/srpoc,
-EXL3_REPO=/fd):
+/delta = packs delta/, /poc RW,
+PYTHONPATH=/fd/fd/tools:/fd/fd/ref:/fd/fd/tools/rigs, EXL3_REPO=/fd):
     python3 glm52_grid.py --layer 40 --experts 0,100,200
 Layer = transformer index (MoE 3..77); capture ordinal = layer - 3.
 """

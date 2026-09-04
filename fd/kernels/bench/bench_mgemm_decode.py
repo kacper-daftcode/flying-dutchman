@@ -17,8 +17,8 @@ Measures:
      serving graphs already amortize;
   5. effective bandwidth vs the ~1.79 TB/s DRAM peak (PRO6000).
 
-Run (container, launch/run_container.sh):
-    python3 /fd/dutchman/tools/srpoc/bench/bench_mgemm_decode.py
+Run (container, PYTHONPATH=/fd/fd/tools:/fd/fd/ref, EXL3_REPO=/fd):
+    python3 /fd/fd/kernels/bench/bench_mgemm_decode.py
 """
 from __future__ import annotations
 

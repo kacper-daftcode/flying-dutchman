@@ -8,8 +8,8 @@ Per sampled tensor (base 3INST rungs + delta MUL1 rungs):
            (both are fp32 implementations of the same chain; the oracle
            float64 anchor rel is reported for documentation)
 
-Run (srpoc container, /basepack + /delta-pack mounted,
-PYTHONPATH=/tmp/ref:/fd/dutchman/tools/srpoc):
+Run (container with /basepack + /delta-pack mounted,
+PYTHONPATH=/fd/fd/tools:/fd/fd/ref, EXL3_REPO=/fd):
   python3 test_ref_vs_pack_0731.py --layer 0 --experts 0,1 \
       [--out /poc/results/layer2]
 """
