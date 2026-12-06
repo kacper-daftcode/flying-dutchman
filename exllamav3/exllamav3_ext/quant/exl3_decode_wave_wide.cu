@@ -66,6 +66,8 @@ struct WideSet
     CUfunction up = nullptr;
     CUfunction dn = nullptr;
     int state = -1;                  // -1 unknown, 0 unavailable, 1 loaded
+    CUfunction dn_cm = nullptr;      // column-major guarded down canon (TP4 slice only), opt-in
+    int cm_state = -1;               // -1 unknown, 0 unavailable, 1 loaded
     std::string note;
 };
 
@@ -112,6 +114,67 @@ static bool wide_try_load(WideSet& ws, int bits, int geom, bool guarded)
     ws.dn = fns[1];
     ws.note = std::string("loaded ") + dir + "/{" + up_file + "," + dn_file + "}";
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// OPT-IN: the column-major guarded down canon of the TP4 slice,
+// dk{K}_m8cg_k512_n6144 (same parameters, planes, A layout and row map as
+// dk{K}_m8g_k512_n6144; launch = slots x 12 CTAs x 512 threads instead of
+// slots x 192 x 256). Taken only when VLLM_MOE_W2_EXL3_WIDE_DOWN_CM=1, the
+// canon file is in the cubin directory, the call is guarded, I = 512 and the
+// grid has at least VLLM_MOE_W2_EXL3_WIDE_DOWN_CM_MIN_SLOTS slots (default
+// 128: below that the 256-thread canon is the faster one). The choice depends
+// on the grid size alone, so it is fixed per captured row count.
+
+static bool wide_cm_enabled()
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char* e = std::getenv("VLLM_MOE_W2_EXL3_WIDE_DOWN_CM");
+        v = (e && e[0] == '1') ? 1 : 0;
+    }
+    return v == 1;
+}
+
+static int wide_cm_min_slots()
+{
+    static int v = -1;
+    if (v < 0)
+    {
+        const char* e = std::getenv("VLLM_MOE_W2_EXL3_WIDE_DOWN_CM_MIN_SLOTS");
+        v = (e && e[0]) ? std::atoi(e) : 128;
+        if (v < 1) v = 1;
+    }
+    return v;
+}
+
+static CUfunction wide_dn_cm(WideSet& ws, int bits)
+{
+    if (ws.cm_state < 0)
+    {
+        ws.cm_state = 0;
+        const char* dir = std::getenv("VLLM_MOE_W2_EXL3_WAVE_WIDE_CUBIN_DIR");
+        if (!dir || !dir[0]) dir = std::getenv("VLLM_MOE_W2_EXL3_WAVE_M8_CUBIN_DIR");
+        if (dir && dir[0] && w_drv_ready)
+        {
+            const std::string k = std::to_string(bits);
+            const std::string file = "dk" + k + "_m8cg_k512_n6144.cubin";
+            const std::string path = std::string(dir) + "/" + file;
+            const std::string entry = "exl3_wave_dk" + k + "cb2";
+            CUmodule mod = nullptr;
+            CUfunction fn = nullptr;
+            if (pw_cuModuleLoad(&mod, path.c_str()) == CUDA_SUCCESS
+                && pw_cuModuleGetFunction(&fn, mod, entry.c_str()) == CUDA_SUCCESS)
+            {
+                ws.dn_cm = fn;
+                ws.cm_state = 1;
+                ws.note += " + column-major down " + file + " from "
+                    + std::to_string(wide_cm_min_slots()) + " slots";
+            }
+        }
+    }
+    return ws.cm_state == 1 ? ws.dn_cm : nullptr;
 }
 
 static WideSet* wide_set(int64_t bits, int64_t size_h, int64_t size_i,
@@ -453,7 +516,7 @@ struct WideCall
     const int64_t* stab; size_t n_cap;
     half* a_had; half* c_up; half* d_in; half* c_down;
     int T, H, I, n, guarded, zero_out;
-    unsigned dn_block;
+    unsigned dn_block, dn_groups;
     float act_limit;
     CUfunction f_up, f_dn;
 };
@@ -522,7 +585,7 @@ static void wide_launch_layer(cudaStream_t stream, const WideCall& c,
         void* args[] = { (void*) &dn_tr, (void*) &a, (void*) &cd,
                          (void*) &c.rmap };
         wide_drv_check(pw_cuLaunchKernel(
-            c.f_dn, (unsigned) n * (unsigned) (c.H / 32), 1, 1,
+            c.f_dn, (unsigned) n * c.dn_groups, 1, 1,
             c.dn_block, 1, 1, 0, (CUstream) stream, args, nullptr),
             "down canon");
     }
@@ -614,9 +677,15 @@ static WideCall wide_check_call
     c.guarded = guarded ? 1 : 0;
     c.zero_out = zero_output ? 1 : 0;
     c.dn_block = I == 512 ? 256u : 512u;
+    c.dn_groups = (unsigned) (H / 32);
     c.act_limit = (float) act_limit;
     c.f_up = ws->up;
     c.f_dn = ws->dn;
+    if (guarded && I == 512 && wide_cm_enabled() && n_slots >= wide_cm_min_slots())
+    {
+        CUfunction f_cm = wide_dn_cm(*ws, (int) bits);
+        if (f_cm) { c.f_dn = f_cm; c.dn_groups = 12u; c.dn_block = 512u; }
+    }
     return c;
 }
 
