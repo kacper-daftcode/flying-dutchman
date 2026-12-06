@@ -249,6 +249,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
           "exl3_decode_wave_x4_layer");
     m.def("exl3_wave_x4_available", &exl3_wave_x4_available,
           "exl3_wave_x4_available", py::arg("size_h") = 6144);
+    m.def("exl3_decode_wave_x4_layer_mul1", &exl3_decode_wave_x4_layer_mul1,
+          "exl3_decode_wave_x4_layer_mul1");
+    m.def("exl3_wave_x4_mul1_available", &exl3_wave_x4_mul1_available,
+          "exl3_wave_x4_mul1_available", py::arg("bits"), py::arg("size_h") = 6144);
     // wide-grid decode wave (MUL1 base-only packs, K per layer; additive)
     m.def("exl3_wave_wide_available", &exl3_wave_wide_available,
           "exl3_wave_wide_available", py::arg("bits"), py::arg("size_h") = 6144,
