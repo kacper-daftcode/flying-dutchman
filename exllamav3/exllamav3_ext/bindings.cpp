@@ -36,6 +36,7 @@
 #include "quant/exl3_decode_wave_m16.cuh"
 #include "quant/exl3_decode_wave_x4.cuh"
 #include "quant/exl3_decode_wave_wide.cuh"
+#include "quant/exl3_decode_wave_x4c.cuh"
 
 #include "generator/strings.h"
 #include "generator/sampling_basic.cuh"
@@ -263,6 +264,11 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
     m.def("exl3_decode_wave_wide", &exl3_decode_wave_wide, "exl3_decode_wave_wide");
     m.def("exl3_decode_wave_wide_topk", &exl3_decode_wave_wide_topk, "exl3_decode_wave_wide_topk");
     m.def("exl3_decode_wave_wide_bench", &exl3_decode_wave_wide_bench, "exl3_decode_wave_wide_bench");
+
+    m.def("exl3_wave_x4c_available", &exl3_wave_x4c_available,
+          "exl3_wave_x4c_available", py::arg("bits"), py::arg("size_h") = 6144, py::arg("size_i") = 2048);
+    m.def("exl3_wave_x4c_describe", &exl3_wave_x4c_describe, "exl3_wave_x4c_describe");
+    m.def("exl3_decode_wave_x4c_layer", &exl3_decode_wave_x4c_layer, "exl3_decode_wave_x4c_layer");
 
     m.def("bighead_attn", &bighead_attn, "bighead_attn");
     m.def("bighead_attn_paged", &bighead_attn_paged, "bighead_attn_paged");
