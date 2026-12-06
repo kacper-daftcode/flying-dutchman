@@ -35,6 +35,7 @@
 #include "quant/exl3_decode_wave_m8.cuh"
 #include "quant/exl3_decode_wave_m16.cuh"
 #include "quant/exl3_decode_wave_x4.cuh"
+#include "quant/exl3_decode_wave_wide.cuh"
 
 #include "generator/strings.h"
 #include "generator/sampling_basic.cuh"
@@ -248,6 +249,16 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
           "exl3_decode_wave_x4_layer");
     m.def("exl3_wave_x4_available", &exl3_wave_x4_available,
           "exl3_wave_x4_available", py::arg("size_h") = 6144);
+    // wide-grid decode wave (MUL1 base-only packs, K per layer; additive)
+    m.def("exl3_wave_wide_available", &exl3_wave_wide_available,
+          "exl3_wave_wide_available", py::arg("bits"), py::arg("size_h") = 6144,
+          py::arg("size_i") = 2048, py::arg("guarded") = true);
+    m.def("exl3_wave_wide_describe", &exl3_wave_wide_describe, "exl3_wave_wide_describe");
+    m.def("exl3_wave_wide_slot_cap", &exl3_wave_wide_slot_cap, "exl3_wave_wide_slot_cap");
+    m.def("exl3_wave_wide_build_slots", &exl3_wave_wide_build_slots, "exl3_wave_wide_build_slots");
+    m.def("exl3_decode_wave_wide", &exl3_decode_wave_wide, "exl3_decode_wave_wide");
+    m.def("exl3_decode_wave_wide_topk", &exl3_decode_wave_wide_topk, "exl3_decode_wave_wide_topk");
+    m.def("exl3_decode_wave_wide_bench", &exl3_decode_wave_wide_bench, "exl3_decode_wave_wide_bench");
 
     m.def("bighead_attn", &bighead_attn, "bighead_attn");
     m.def("bighead_attn_paged", &bighead_attn_paged, "bighead_attn_paged");
