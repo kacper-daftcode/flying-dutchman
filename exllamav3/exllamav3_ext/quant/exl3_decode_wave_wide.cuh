@@ -143,6 +143,32 @@ void exl3_decode_wave_wide_topk
     double act_limit
 );
 
+// The serving entry point for a layer with TWO K: gate / up at `bits`, down
+// at `bits_down`. The same six launches; the gate / up canon of the set of
+// `bits`, the down canon of the set of `bits_down` (both pairs must be in
+// the cubin directory). bits_down == bits is exl3_decode_wave_wide_topk.
+void exl3_decode_wave_wide_topk_k2
+(
+    const at::Tensor& hidden_state,      // (T, H) half
+    const at::Tensor& output_state,      // (T, H) float32
+    const at::Tensor& topk_ids,          // (T, k) int64 | int32
+    const at::Tensor& topk_weights,      // (T, k) float32 | half
+    const at::Tensor& ptab,              // (9, E) int64
+    const at::Tensor& row_map,           // (n_cap, 8) int32      work
+    const at::Tensor& row_weights,       // (n_cap, 8) float32    work
+    const at::Tensor& slot_tabs,         // (9 * n_cap,) int64    work
+    const at::Tensor& n_live,            // (2,) int32            work
+    const at::Tensor& a_had,
+    const at::Tensor& c_up,
+    const at::Tensor& d_in,
+    const at::Tensor& c_down,
+    int64_t bits,                        // K of gate and up: 3..6
+    int64_t bits_down,                   // K of down: 3..6
+    int64_t anchor,
+    bool zero_output,
+    double act_limit
+);
+
 // Measurement loop around the SAME launch code (eager only; CUDA events).
 // iters layer calls; call i uses table set i % S:
 //   topk_ids given (not None): slot tables are rebuilt on the device every

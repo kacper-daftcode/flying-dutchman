@@ -423,3 +423,125 @@ void exl3_decode_wave_x4c_layer
     }
     cuda_check(cudaPeekAtLastError());
 }
+
+// ---------------------------------------------------------------------------
+// TWO K IN A LAYER: gate / up at `bits`, down at `bits_down`. A copy of
+// exl3_decode_wave_x4c_layer above with ONE difference: the down canon is
+// the one of the registry's set of `bits_down` (the x4c pairs of BOTH K must
+// be in the cubin directory). The same five launches per launch set; A
+// layout, scratch and grids do not depend on K. bits_down == bits is
+// exl3_decode_wave_x4c_layer.
+
+void exl3_decode_wave_x4c_layer_k2
+(
+    const at::Tensor& hidden_state,
+    const at::Tensor& output_state,
+    const at::Tensor& row_map,
+    const at::Tensor& row_weights,
+    const at::Tensor& up_tr,
+    const at::Tensor& up_suh,
+    const at::Tensor& up_svh,
+    const at::Tensor& dn_tr,
+    const at::Tensor& dn_suh,
+    const at::Tensor& dn_svh,
+    const at::Tensor& a16x4,
+    const at::Tensor& c_up,
+    const at::Tensor& di16x4,
+    const at::Tensor& c_down,
+    int64_t bits,
+    int64_t bits_down,
+    int64_t chunk,
+    double act_limit
+)
+{
+    const at::cuda::OptionalCUDAGuard device_guard(hidden_state.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
+
+    const int n = (int) row_map.size(0);
+    const int T = (int) hidden_state.size(0);
+    const int H = (int) hidden_state.size(1);
+    const int I = (int) c_up.size(2);
+    const int cap = (int) c_down.size(0);
+    const int c = chunk > 0 ? (int) chunk : n;
+    if (n == 0) return;
+    TORCH_CHECK(hidden_state.scalar_type() == at::kHalf && output_state.scalar_type() == at::kFloat
+                && row_map.scalar_type() == at::kInt && row_weights.scalar_type() == at::kHalf,
+                "x4c: dtypes (x half, out float32, row_map int32, row_weights half)");
+    TORCH_CHECK(hidden_state.is_contiguous() && output_state.is_contiguous() && row_map.is_contiguous()
+                && row_weights.is_contiguous(), "x4c: contiguous tensors");
+    TORCH_CHECK(output_state.size(0) == T && output_state.size(1) == H, "x4c: output (T, H)");
+    TORCH_CHECK(row_map.size(1) == 64 && row_weights.size(0) == n && row_weights.size(1) == 64,
+                "x4c: row_map / row_weights (n, 64)");
+    TORCH_CHECK(H % 128 == 0 && I % 128 == 0, "x4c: 128-boundaries");
+    TORCH_CHECK(cap >= (c < n ? c : n), "x4c: work buffers smaller than one chunk");
+    TORCH_CHECK(a16x4.numel() >= (int64_t) 2 * cap * 4 * (H / 16) * 256, "x4c: a16x4 (2c, 4, H/16, 256)");
+    TORCH_CHECK(c_up.size(0) >= 2 * cap && c_up.size(1) == 64, "x4c: c_up (2c, 64, I)");
+    TORCH_CHECK(di16x4.numel() >= (int64_t) cap * 4 * (I / 16) * 256, "x4c: di16x4 (c, 4, I/16, 256)");
+    TORCH_CHECK(c_down.size(1) == 64 && c_down.size(2) == H, "x4c: c_down (c, 64, H)");
+    TORCH_CHECK(a16x4.scalar_type() == at::kHalf && c_up.scalar_type() == at::kHalf
+                && di16x4.scalar_type() == at::kHalf && c_down.scalar_type() == at::kHalf, "x4c: half scratch");
+    TORCH_CHECK(up_tr.numel() == 2 * n && up_suh.numel() == 2 * n && up_svh.numel() == 2 * n
+                && dn_tr.numel() == n && dn_suh.numel() == n && dn_svh.numel() == n, "x4c: tables");
+    TORCH_CHECK(up_tr.scalar_type() == at::kLong && dn_tr.scalar_type() == at::kLong
+                && up_suh.scalar_type() == at::kLong && up_svh.scalar_type() == at::kLong
+                && dn_suh.scalar_type() == at::kLong && dn_svh.scalar_type() == at::kLong, "x4c: int64 tables");
+
+    X4cSet* set = x4c_set(bits, H, I);
+    TORCH_CHECK(set && set->state == 1, "x4c: no canon pair for K=", bits, " H=", H, " I=", I, ": ",
+                set ? set->note : std::string("unsupported geometry"));
+    X4cSet* set_d = x4c_set(bits_down, H, I);
+    TORCH_CHECK(set_d && set_d->state == 1, "x4c: no canon pair for the down K=", bits_down, " H=", H, " I=", I, ": ",
+                set_d ? set_d->note : std::string("unsupported geometry"));
+    const unsigned up_groups = (unsigned) (I / 128);     // CTAs per up slot
+    const unsigned dn_groups = (unsigned) (H / 128);     // CTAs per down slot
+
+    const half* x = (const half*) hidden_state.data_ptr();
+    float* out = (float*) output_state.data_ptr();
+    const int* rmap0 = (const int*) row_map.data_ptr();
+    const half* rw0 = (const half*) row_weights.data_ptr();
+    const uintptr_t* up_tr0 = (const uintptr_t*) up_tr.data_ptr();
+    const uintptr_t* up_suh0 = (const uintptr_t*) up_suh.data_ptr();
+    const uintptr_t* up_svh0 = (const uintptr_t*) up_svh.data_ptr();
+    const uintptr_t* dn_tr0 = (const uintptr_t*) dn_tr.data_ptr();
+    const uintptr_t* dn_suh0 = (const uintptr_t*) dn_suh.data_ptr();
+    const uintptr_t* dn_svh0 = (const uintptr_t*) dn_svh.data_ptr();
+    half* a_p = (half*) a16x4.data_ptr();
+    half* cu_p = (half*) c_up.data_ptr();
+    half* di_p = (half*) di16x4.data_ptr();
+    half* cd_p = (half*) c_down.data_ptr();
+
+    for (int s0 = 0; s0 < n; s0 += c)
+    {
+        const int cnt = (n - s0) < c ? (n - s0) : c;
+        const uintptr_t* u_tr = up_tr0 + 2 * (size_t) s0;
+        const uintptr_t* d_tr = dn_tr0 + s0;
+        const int* rmap = rmap0 + (size_t) s0 * 64;
+        const half* rw = rw0 + (size_t) s0 * 64;
+        {
+            const int64_t tasks = (int64_t) 2 * cnt * 4 * 8 * (H / 128);
+            x4c_stage_in_kernel<<<(int) CEIL_DIVIDE(tasks, 4), 128, 0, stream>>>
+                (x, rmap, up_suh0 + 2 * (size_t) s0, a_p, 2 * cnt, H);
+        }
+        {
+            void* args[] = { (void*) &u_tr, (void*) &a_p, (void*) &cu_p, (void*) &rmap };
+            x4c_drv_check(px_cuLaunchKernel(set->up, (unsigned) (2 * cnt) * up_groups, 1, 1, 512, 1, 1, 0,
+                                            (CUstream) stream, args, nullptr), "up canon");
+        }
+        {
+            const int64_t tasks = (int64_t) cnt * 4 * 8 * (I / 128);
+            x4c_act_kernel<<<(int) CEIL_DIVIDE(tasks, 4), 128, 0, stream>>>
+                (cu_p, di_p, up_svh0 + 2 * (size_t) s0, dn_suh0 + s0, cnt, I, (float) act_limit);
+        }
+        {
+            void* args[] = { (void*) &d_tr, (void*) &di_p, (void*) &cd_p, (void*) &rmap };
+            x4c_drv_check(px_cuLaunchKernel(set_d->dn, (unsigned) cnt * dn_groups, 1, 1, 512, 1, 1, 0,
+                                            (CUstream) stream, args, nullptr), "down canon");
+        }
+        {
+            const int64_t tasks = (int64_t) cnt * 64 * (H / 128);
+            x4c_out_kernel<<<(int) CEIL_DIVIDE(tasks, 4), 128, 4 * 128 * sizeof(float), stream>>>
+                (cd_p, out, rmap, rw, dn_svh0 + s0, cnt, H);
+        }
+    }
+    cuda_check(cudaPeekAtLastError());
+}

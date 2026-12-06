@@ -813,6 +813,51 @@ void exl3_decode_wave_wide_topk
     cuda_check(cudaPeekAtLastError());
 }
 
+// TWO K IN A LAYER: gate / up at `bits`, down at `bits_down` (GLM-5.3 mixes:
+// down_proj carries most of an expert layer's error with a third of its
+// bytes). The SAME six launches as exl3_decode_wave_wide_topk above; the
+// gate / up canon is the one of the registry's set of `bits`, the down canon
+// the one of the set of `bits_down`. A set is still a PAIR by name: both
+// files of both K must be in the cubin directory. Scratch, slot tables and
+// grids do not depend on K. bits_down == bits is exl3_decode_wave_wide_topk.
+void exl3_decode_wave_wide_topk_k2
+(
+    const at::Tensor& hidden_state, const at::Tensor& output_state,
+    const at::Tensor& topk_ids, const at::Tensor& topk_weights,
+    const at::Tensor& ptab,
+    const at::Tensor& row_map, const at::Tensor& row_weights,
+    const at::Tensor& slot_tabs, const at::Tensor& n_live,
+    const at::Tensor& a_had, const at::Tensor& c_up,
+    const at::Tensor& d_in, const at::Tensor& c_down,
+    int64_t bits, int64_t bits_down, int64_t anchor, bool zero_output,
+    double act_limit
+)
+{
+    const at::cuda::OptionalCUDAGuard device_guard(hidden_state.device());
+    cudaStream_t stream = at::cuda::getCurrentCUDAStream().stream();
+    const WideBuild b = wide_check_build(topk_ids, topk_weights, ptab, row_map,
+                                         row_weights, slot_tabs, n_live, anchor);
+    WideCall c = wide_check_call(
+        hidden_state, output_state, row_map, row_weights, slot_tabs,
+        a_had, c_up, d_in, c_down, bits, row_map.size(0), true, zero_output,
+        act_limit);
+    TORCH_CHECK(topk_ids.size(0) == hidden_state.size(0),
+                "decode wave wide: topk rows == hidden rows");
+    if (bits_down != bits)
+    {
+        WideSet* wd = wide_set(bits_down, hidden_state.size(1), c_up.size(2), true);
+        TORCH_CHECK(wd && wd->state == 1,
+                    "decode wave wide: no canon pair for the down K=", bits_down,
+                    " H=", hidden_state.size(1), " I=", c_up.size(2), " guarded (",
+                    wd ? wd->note : std::string("unsupported geometry / K"),
+                    "; VLLM_MOE_W2_EXL3_WAVE_WIDE_CUBIN_DIR)");
+        c.f_dn = wd->dn;
+    }
+    wide_launch_build(stream, b);
+    wide_launch_layer(stream, c, 31, nullptr);
+    cuda_check(cudaPeekAtLastError());
+}
+
 std::vector<double> exl3_decode_wave_wide_bench
 (
     const at::Tensor& hidden_state, const at::Tensor& output_state,

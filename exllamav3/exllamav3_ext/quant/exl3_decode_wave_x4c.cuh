@@ -60,3 +60,27 @@ void exl3_decode_wave_x4c_layer
     int64_t chunk,                       // slots per launch set (<= c); 0 = all n
     double act_limit
 );
+
+// The same for a layer with TWO K: the gate / up canon of the set of `bits`,
+// the down canon of the set of `bits_down` (both x4c pairs must be loaded).
+void exl3_decode_wave_x4c_layer_k2
+(
+    const at::Tensor& hidden_state,      // (T, H) half
+    const at::Tensor& output_state,      // (T, H) float32, accumulated into
+    const at::Tensor& row_map,           // (n, 64) int32
+    const at::Tensor& row_weights,       // (n, 64) half
+    const at::Tensor& up_tr,             // (2n,) int64
+    const at::Tensor& up_suh,            // (2n,) int64
+    const at::Tensor& up_svh,            // (2n,) int64
+    const at::Tensor& dn_tr,             // (n,) int64
+    const at::Tensor& dn_suh,            // (n,) int64
+    const at::Tensor& dn_svh,            // (n,) int64
+    const at::Tensor& a16x4,             // (2c, 4, H/16, 256) half scratch
+    const at::Tensor& c_up,              // (2c, 64, I) half scratch
+    const at::Tensor& di16x4,            // (c, 4, I/16, 256) half scratch
+    const at::Tensor& c_down,            // (c, 64, H) half scratch
+    int64_t bits,                        // K of gate and up: 3..6
+    int64_t bits_down,                   // K of down: 3..6
+    int64_t chunk,                       // slots per launch set (<= c); 0 = all n
+    double act_limit
+);
