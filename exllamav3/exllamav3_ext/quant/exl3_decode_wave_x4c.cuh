@@ -26,9 +26,12 @@
 // rotation of the K-split x4 canons is gone).
 // CANONS, by name, from VLLM_MOE_W2_EXL3_WAVE_WIDE_CUBIN_DIR (fallback
 // VLLM_MOE_W2_EXL3_WAVE_M8_CUBIN_DIR), K = bits in 3..6, H = 6144:
+//   I = 256  (TP8 slice)   uk{K}_m16x4c_k6144_n256.cubin  dk{K}_m16x4c_k256_n6144.cubin
 //   I = 512  (TP4 slice)   uk{K}_m16x4c_k6144_n512.cubin  dk{K}_m16x4c_k512_n6144.cubin
 //   I = 2048 (whole)       uk{K}_m16x4c_k6144.cubin       dk{K}_m16x4c_n6144.cubin
 //   entries exl3_wave_uk{K}cb2 / exl3_wave_dk{K}cb2; exact grids, no guard.
+//   TP4/TP8 slices also accept the gen_glm54_exl3_sass.py naming fallback
+//   (glm54_moe_x4c_{u,d}k{K}_*_{l2ef,l2norm}.cubin, entry == stem).
 // EAGER ONLY in serving (the tables are built from the routing on the host
 // side of the caller); every launch is still fixed by (n, chunk).
 // The output is NOT zeroed here: the caller passes a zeroed (or partially

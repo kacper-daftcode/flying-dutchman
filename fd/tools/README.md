@@ -31,6 +31,7 @@ per file.
 |---|---|
 | DeepSeek-V4-Flash | `capture_hidden.py` (capture via the checkpoint's reference impl, reconstructed from its sourceless bytecode) |
 | GLM-5.2 | `glm52_capture.py`, `glm52_grid.py`, `glm_loader.py`, `build_glm_{base,delta}_pack.py` (FP8 master, 75 MoE layers) |
+| GLM-5.4 | `glm54_config.py` (`GlmLoopForConditionalGeneration` config parser, 78 -> 106 loop schedule, TP1/TP4/TP8 SM120 EXL3 cubin geometry contract) |
 | Kimi-K3 | `k3_capture.py` (latent-space H, mxfp4 dequant byte-parity smoke), `k3_loader.py`, `build_k3_{base,delta}_pack.py` (896 routed experts, SiTU activation) |
 | Moonlight-16B | `moonlight_capture.py`, `moonlight_grid.py` (BF16 master + fp4cast comparator) |
 | Qwen3.6-35B | `qwen36_capture.py`, `qwen36_grid.py` (real modelopt-NVFP4 baseline) |

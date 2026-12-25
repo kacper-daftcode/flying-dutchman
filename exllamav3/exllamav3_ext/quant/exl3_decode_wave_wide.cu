@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <dlfcn.h>
+#include <unistd.h>
 #include "../util.h"
 #include "../util.cuh"
 #include "hadamard_inner.cuh"
@@ -57,7 +58,7 @@ static void wide_drv_check(CUresult r, const char* what)
 
 #define WIDE_BITS_LO 3
 #define WIDE_BITS_HI 6
-#define WIDE_GEOMS 2                 // 0: I = 2048 (whole expert), 1: I = 512 (TP4 slice)
+#define WIDE_GEOMS 3                 // 0: I = 2048 (whole expert), 1: I = 512 (TP4 slice), 2: I = 256 (TP8 slice)
 #define WIDE_MAX_TOKENS 256          // builder: token rows per step (8 bitmap words)
 #define WIDE_MAX_EXPERTS 1024        // builder: experts per layer
 
@@ -79,7 +80,53 @@ static inline int wide_geom_of(int64_t size_h, int64_t size_i)
     if (size_h != 6144) return -1;
     if (size_i == 2048) return 0;
     if (size_i == 512) return 1;
+    if (size_i == 256) return 2;
     return -1;
+}
+
+static inline const char* wide_l2_policy_tag()
+{
+    const char* pol = std::getenv("VLLM_MOE_W2_EXL3_L2_POLICY");
+    if (pol && (std::string(pol) == "evict_normal" || std::string(pol) == "l2norm"))
+        return "l2norm";
+    return "l2ef";
+}
+
+static bool wide_load_pair(
+    const char* dir,
+    const std::string& up_file,
+    const std::string& dn_file,
+    const std::string& up_entry,
+    const std::string& dn_entry,
+    WideSet& ws,
+    std::string& err
+)
+{
+    const std::string files[2] = { up_file, dn_file };
+    const std::string entries[2] = { up_entry, dn_entry };
+    const std::string paths[2] = {
+        std::string(dir) + "/" + files[0],
+        std::string(dir) + "/" + files[1],
+    };
+    for (int i = 0; i < 2; ++i)
+    {
+        if (access(paths[i].c_str(), R_OK) != 0)
+        { err = "cannot load " + paths[i]; return false; }
+    }
+    CUfunction fns[2] = { nullptr, nullptr };
+    for (int i = 0; i < 2; ++i)
+    {
+        CUmodule mod = nullptr;
+        if (pw_cuModuleLoad(&mod, paths[i].c_str()) != CUDA_SUCCESS)
+        { err = "cannot load " + paths[i]; return false; }
+        if (pw_cuModuleGetFunction(&fns[i], mod, entries[i].c_str())
+            != CUDA_SUCCESS)
+        { err = "no entry " + entries[i] + " in " + paths[i]; return false; }
+    }
+    ws.up = fns[0];
+    ws.dn = fns[1];
+    ws.note = std::string("loaded ") + dir + "/{" + up_file + "," + dn_file + "}";
+    return true;
 }
 
 static bool wide_try_load(WideSet& ws, int bits, int geom, bool guarded)
@@ -91,29 +138,36 @@ static bool wide_try_load(WideSet& ws, int bits, int geom, bool guarded)
     if (!w_drv_ready) { ws.note = "libcuda.so.1 not bound"; return false; }
     cudaFree(nullptr);   // bind the primary context on this thread
     const std::string k = std::to_string(bits);
+    const std::string up_suffix = geom == 1 ? "_n512" : (geom == 2 ? "_n256" : "");
+    const std::string dn_suffix = geom == 1 ? "_k512_n6144" : (geom == 2 ? "_k256_n6144" : "_n6144");
     const std::string up_file = "uk" + k + (guarded ? "_m8w" : "_m8")
-        + "_k6144" + (geom == 1 ? "_n512" : "") + ".cubin";
+        + "_k6144" + up_suffix + ".cubin";
     const std::string dn_file = "dk" + k + (guarded ? "_m8g" : "_m8")
-        + (geom == 1 ? "_k512_n6144" : "_n6144") + ".cubin";
+        + dn_suffix + ".cubin";
     const std::string up_entry = "exl3_wave_uk" + k + "cb2";
     const std::string dn_entry = "exl3_wave_dk" + k + "cb2";
-    const std::string files[2] = { up_file, dn_file };
-    const std::string entries[2] = { up_entry, dn_entry };
-    CUfunction fns[2] = { nullptr, nullptr };
-    for (int i = 0; i < 2; ++i)
+    std::string err_primary;
+    if (wide_load_pair(dir, up_file, dn_file, up_entry, dn_entry, ws, err_primary))
+        return true;
+
+    // Fallback for directories emitted by gen_glm54_exl3_sass.py (--mode moe-m8,
+    // guarded TP4/TP8 slices, entry symbol == cubin stem).
+    if (guarded && (geom == 1 || geom == 2))
     {
-        const std::string path = std::string(dir) + "/" + files[i];
-        CUmodule mod = nullptr;
-        if (pw_cuModuleLoad(&mod, path.c_str()) != CUDA_SUCCESS)
-        { ws.note = "cannot load " + path; return false; }
-        if (pw_cuModuleGetFunction(&fns[i], mod, entries[i].c_str())
-            != CUDA_SUCCESS)
-        { ws.note = "no entry " + entries[i] + " in " + path; return false; }
+        const std::string n_str = geom == 1 ? "512" : "256";
+        const std::string pol = wide_l2_policy_tag();
+        const std::string up_entry_g = "glm54_moe_uk" + k + "_m8g_k6144_n" + n_str + "_" + pol;
+        const std::string dn_entry_g = "glm54_moe_dk" + k + "_m8g_k" + n_str + "_n6144_" + pol;
+        std::string err_fallback;
+        if (wide_load_pair(dir, up_entry_g + ".cubin", dn_entry_g + ".cubin",
+                           up_entry_g, dn_entry_g, ws, err_fallback))
+            return true;
+        ws.note = err_primary + " (fallback: " + err_fallback + ")";
+        return false;
     }
-    ws.up = fns[0];
-    ws.dn = fns[1];
-    ws.note = std::string("loaded ") + dir + "/{" + up_file + "," + dn_file + "}";
-    return true;
+
+    ws.note = err_primary;
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -204,7 +258,8 @@ std::string exl3_wave_wide_describe()
             {
                 const WideSet& ws = w_sets[b - WIDE_BITS_LO][g][gd];
                 if (ws.state < 0) continue;
-                s += "k" + std::to_string(b) + (g ? " i512 " : " i2048 ")
+                s += "k" + std::to_string(b)
+                    + (g == 0 ? " i2048 " : (g == 1 ? " i512 " : " i256 "))
                     + (gd ? "guarded: " : "plain: ") + ws.note + "\n";
             }
     return s;
@@ -634,8 +689,8 @@ static WideCall wide_check_call
                 && c_down.dim() == 3, "decode wave wide: scratch (slots,8,dim)");
     const int64_t I = c_up.size(2);
     TORCH_CHECK(wide_geom_of(H, I) >= 0,
-                "decode wave wide: H=6144 with I=2048 (whole expert) or I=512 "
-                "(TP4 slice); got H=", H, " I=", I);
+                "decode wave wide: H=6144 with I=2048 (whole expert), I=512 "
+                "(TP4 slice), or I=256 (TP8 slice); got H=", H, " I=", I);
     TORCH_CHECK(output_state.size(0) == T && output_state.size(1) == H,
                 "decode wave wide: output (T,H)");
     TORCH_CHECK(row_map.dim() == 2 && row_map.size(1) == 8
@@ -676,7 +731,7 @@ static WideCall wide_check_call
     c.T = (int) T; c.H = (int) H; c.I = (int) I; c.n = (int) n_slots;
     c.guarded = guarded ? 1 : 0;
     c.zero_out = zero_output ? 1 : 0;
-    c.dn_block = I == 512 ? 256u : 512u;
+    c.dn_block = (I == 512 || I == 256) ? 256u : 512u;
     c.dn_groups = (unsigned) (H / 32);
     c.act_limit = (float) act_limit;
     c.f_up = ws->up;

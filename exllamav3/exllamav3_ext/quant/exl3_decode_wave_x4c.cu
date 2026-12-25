@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 #include <dlfcn.h>
+#include <unistd.h>
 #include "../util.h"
 #include "../util.cuh"
 #include "hadamard_inner.cuh"
@@ -62,7 +63,7 @@ static void x4c_drv_check(CUresult r, const char* what)
 
 #define X4C_BITS_LO 3
 #define X4C_BITS_HI 6
-#define X4C_GEOMS 2                  // 0: I = 2048 (whole expert), 1: I = 512 (TP4 slice)
+#define X4C_GEOMS 3                  // 0: I = 2048 (whole expert), 1: I = 512 (TP4 slice), 2: I = 256 (TP8 slice)
 
 struct X4cSet
 {
@@ -80,7 +81,52 @@ static inline int x4c_geom_of(int64_t size_h, int64_t size_i)
     if (size_h != 6144) return -1;
     if (size_i == 2048) return 0;
     if (size_i == 512) return 1;
+    if (size_i == 256) return 2;
     return -1;
+}
+
+static inline const char* x4c_l2_policy_tag()
+{
+    const char* pol = std::getenv("VLLM_MOE_W2_EXL3_L2_POLICY");
+    if (pol && (std::string(pol) == "evict_normal" || std::string(pol) == "l2norm"))
+        return "l2norm";
+    return "l2ef";
+}
+
+static bool x4c_load_pair(
+    const char* dir,
+    const std::string& up_file,
+    const std::string& dn_file,
+    const std::string& up_entry,
+    const std::string& dn_entry,
+    X4cSet& xs,
+    std::string& err
+)
+{
+    const std::string files[2] = { up_file, dn_file };
+    const std::string entries[2] = { up_entry, dn_entry };
+    const std::string paths[2] = {
+        std::string(dir) + "/" + files[0],
+        std::string(dir) + "/" + files[1],
+    };
+    for (int i = 0; i < 2; ++i)
+    {
+        if (access(paths[i].c_str(), R_OK) != 0)
+        { err = "cannot load " + paths[i]; return false; }
+    }
+    CUfunction fns[2] = { nullptr, nullptr };
+    for (int i = 0; i < 2; ++i)
+    {
+        CUmodule mod = nullptr;
+        if (px_cuModuleLoad(&mod, paths[i].c_str()) != CUDA_SUCCESS)
+        { err = "cannot load " + paths[i]; return false; }
+        if (px_cuModuleGetFunction(&fns[i], mod, entries[i].c_str()) != CUDA_SUCCESS)
+        { err = "no entry " + entries[i] + " in " + paths[i]; return false; }
+    }
+    xs.up = fns[0];
+    xs.dn = fns[1];
+    xs.note = std::string("loaded ") + dir + "/{" + up_file + "," + dn_file + "}";
+    return true;
 }
 
 static bool x4c_try_load(X4cSet& xs, int bits, int geom)
@@ -95,24 +141,34 @@ static bool x4c_try_load(X4cSet& xs, int bits, int geom)
     if (!x4c_drv_ready) { xs.note = "libcuda.so.1 not bound"; return false; }
     cudaFree(nullptr);   // bind the primary context on this thread
     const std::string k = std::to_string(bits);
-    const std::string up_file = "uk" + k + "_m16" + st + "_k6144" + (geom == 1 ? "_n512" : "") + ".cubin";
-    const std::string dn_file = "dk" + k + "_m16" + st + (geom == 1 ? "_k512_n6144" : "_n6144") + ".cubin";
-    const std::string files[2] = { up_file, dn_file };
-    const std::string entries[2] = { "exl3_wave_uk" + k + "cb2", "exl3_wave_dk" + k + "cb2" };
-    CUfunction fns[2] = { nullptr, nullptr };
-    for (int i = 0; i < 2; ++i)
+    const std::string up_suffix = geom == 1 ? "_n512" : (geom == 2 ? "_n256" : "");
+    const std::string dn_suffix = geom == 1 ? "_k512_n6144" : (geom == 2 ? "_k256_n6144" : "_n6144");
+    const std::string up_file = "uk" + k + "_m16" + st + "_k6144" + up_suffix + ".cubin";
+    const std::string dn_file = "dk" + k + "_m16" + st + dn_suffix + ".cubin";
+    const std::string up_entry = "exl3_wave_uk" + k + "cb2";
+    const std::string dn_entry = "exl3_wave_dk" + k + "cb2";
+    std::string err_primary;
+    if (x4c_load_pair(dir, up_file, dn_file, up_entry, dn_entry, xs, err_primary))
+        return true;
+
+    // Fallback for directories emitted by gen_glm54_exl3_sass.py (--mode moe-x4c,
+    // TP4/TP8 slices, entry symbol == cubin stem).
+    if (geom == 1 || geom == 2)
     {
-        const std::string path = std::string(dir) + "/" + files[i];
-        CUmodule mod = nullptr;
-        if (px_cuModuleLoad(&mod, path.c_str()) != CUDA_SUCCESS)
-        { xs.note = "cannot load " + path; return false; }
-        if (px_cuModuleGetFunction(&fns[i], mod, entries[i].c_str()) != CUDA_SUCCESS)
-        { xs.note = "no entry " + entries[i] + " in " + path; return false; }
+        const std::string n_str = geom == 1 ? "512" : "256";
+        const std::string pol = x4c_l2_policy_tag();
+        const std::string up_entry_g = "glm54_moe_x4c_uk" + k + "_k6144_n" + n_str + "_" + pol;
+        const std::string dn_entry_g = "glm54_moe_x4c_dk" + k + "_k" + n_str + "_n6144_" + pol;
+        std::string err_fallback;
+        if (x4c_load_pair(dir, up_entry_g + ".cubin", dn_entry_g + ".cubin",
+                          up_entry_g, dn_entry_g, xs, err_fallback))
+            return true;
+        xs.note = err_primary + " (fallback: " + err_fallback + ")";
+        return false;
     }
-    xs.up = fns[0];
-    xs.dn = fns[1];
-    xs.note = std::string("loaded ") + dir + "/{" + up_file + "," + dn_file + "}";
-    return true;
+
+    xs.note = err_primary;
+    return false;
 }
 
 static X4cSet* x4c_set(int64_t bits, int64_t size_h, int64_t size_i)
@@ -139,7 +195,8 @@ std::string exl3_wave_x4c_describe()
         {
             const X4cSet& xs = x4c_sets[b - X4C_BITS_LO][g];
             if (xs.state < 0) continue;
-            s += "K=" + std::to_string(b) + (g ? " I=512" : " I=2048") + ": "
+            s += "K=" + std::to_string(b)
+               + (g == 0 ? " I=2048" : (g == 1 ? " I=512" : " I=256")) + ": "
                + (xs.state == 1 ? "" : "UNAVAILABLE: ") + xs.note + "\n";
         }
     return s.empty() ? "no x4c canon set probed yet\n" : s;

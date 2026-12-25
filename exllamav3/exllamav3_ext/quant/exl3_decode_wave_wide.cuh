@@ -38,17 +38,20 @@
 //   0 g.trellis 1 u.trellis 2 g.suh 3 u.suh 4 g.svh 5 u.svh 6 d.trellis 7 d.suh 8 d.svh.
 //
 // GEOMETRIES (H = 6144): whole experts I = 2048 (gate/up 6144 -> 2048,
-// down 2048 -> 6144) and the TP4 rank slice I = 512 (gate/up 6144 -> 512,
-// down 512 -> 6144, 256-thread CTAs). The trellis is the checkpoint's
-// tensor as stored (gate/up: [H/16][I/16][16K] int16, down: [I/16][H/16]
-// [16K]); a rank slice is the contiguous copy of its I-range. Planes must
-// be 8-byte aligned at K <= 4 and 16-byte aligned at K = 5 / 6.
+// down 2048 -> 6144), the TP4 rank slice I = 512 (gate/up 6144 -> 512,
+// down 512 -> 6144, 256-thread down CTAs), and the TP8 rank slice I = 256
+// (gate/up 6144 -> 256, down 256 -> 6144, 256-thread down CTAs). The trellis
+// is the checkpoint's tensor as stored (gate/up: [H/16][I/16][16K] int16,
+// down: [I/16][H/16][16K]); a rank slice is the contiguous copy of its
+// I-range. Planes must be 8-byte aligned at K <= 4 and 16-byte aligned at
+// K = 5 / 6.
 //
 // CANONS, by name, from VLLM_MOE_W2_EXL3_WAVE_WIDE_CUBIN_DIR (fallback:
 // VLLM_MOE_W2_EXL3_WAVE_M8_CUBIN_DIR), K = bits in 3..6:
-//   gate/up  uk{K}_m8[w]_k6144[_n512].cubin        entry exl3_wave_uk{K}cb2
-//   down     dk{K}_m8[g]_n6144.cubin | dk{K}_m8[g]_k512_n6144.cubin
-//                                                  entry exl3_wave_dk{K}cb2
+//   gate/up  uk{K}_m8[w]_k6144[_n512|_n256].cubin  entry exl3_wave_uk{K}cb2
+//   down     dk{K}_m8[g][_k512|_k256]_n6144.cubin  entry exl3_wave_dk{K}cb2
+// Guarded TP4/TP8 slices also accept the gen_glm54_exl3_sass.py naming
+// fallback (glm54_moe_{u,d}k{K}_m8g_*_{l2ef,l2norm}.cubin, entry == stem).
 // ([w] / [g] = the guarded canons: gate/up guard expert-major (expert =
 // up slot >> 1), down guard div192.) Loaded lazily per (K, geometry,
 // guarded); a missing file or entry makes that set unavailable (never
